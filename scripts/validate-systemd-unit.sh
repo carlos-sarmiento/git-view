@@ -52,6 +52,10 @@ trap cleanup EXIT
 
 install -d "$(dirname -- "${target}")" "${state_dir}"
 install -m 0755 "${binary}" "${target}"
-systemd-analyze --user verify "${unit}"
+if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+  systemd-analyze --user verify "${unit}"
+else
+  systemd-analyze verify "${unit}"
+fi
 
 printf 'Verified %s\n' "${unit}"
