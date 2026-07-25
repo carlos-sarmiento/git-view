@@ -36,11 +36,13 @@ is in [docs/design-reference.md](docs/design-reference.md).
 ## Requirements
 
 - Git 2.39 or newer.
-- Go 1.26.5 or newer.
-- Bun 1.2 or newer.
 - A writable state directory and one or more readable/writable repository
   roots.
 - An authenticated reverse proxy for production access.
+
+Go 1.26.5 and Bun 1.2 or newer are required only for development and source
+builds. The Homebrew formula installs a prebuilt executable and does not install
+either toolchain.
 
 GitViewer deliberately inherits the runtime user's `HOME`, Git configuration,
 SSH agent, credential helpers, signing configuration, hooks, filters, and LFS
@@ -48,13 +50,13 @@ behavior. It never stores provider credentials.
 
 ## Homebrew installation
 
-The Homebrew formula supports Linux x86_64 and builds GitViewer from its
-private Git repository. Before installing or upgrading, verify that the
-user running Homebrew has an SSH key authorized for the repository:
+The Homebrew formula supports Linux x86_64 and installs the fully built release
+executable with the React frontend embedded. The release is hosted in a private
+Git repository, so set a token with repository read access before installing
+or upgrading:
 
 ```bash
-ssh -T git@git.example.invalid
-git ls-remote ssh://git@git.example.invalid/example/git-view.git HEAD
+export HOMEBREW_GITVIEWER_TOKEN=replace-me
 ```
 
 Add and trust the project tap, then install GitViewer:
@@ -64,6 +66,9 @@ brew tap example/tap https://git.example.invalid/example/homebrew-tap.git
 brew trust example/tap
 brew install gitviewer
 ```
+
+Go and Bun are release-build dependencies only; Homebrew does not install them
+on the target system.
 
 Create the required configuration from the installed example and replace every
 placeholder. Every repository root and the database parent directory in the

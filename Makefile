@@ -5,7 +5,7 @@ BUN ?= bun
 CONFIG ?=
 DIST_DIR ?= dist
 VERSION := $(shell tr -d '[:space:]' < VERSION)
-GO_LDFLAGS ?= -s -w
+GO_LDFLAGS ?= -s -w -buildid=
 
 .PHONY: dev web-install version-check format lint test check build e2e package
 
