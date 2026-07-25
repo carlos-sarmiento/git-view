@@ -76,6 +76,10 @@ type rawConfig struct {
 // Load decodes a single strict YAML document and verifies every runtime
 // dependency needed for fail-fast service startup.
 func Load(path string) (Config, error) {
+	return load(path, unix.Access)
+}
+
+func load(path string, access func(string, uint32) error) (Config, error) {
 	if strings.TrimSpace(path) == "" {
 		return Config{}, errors.New("config path is required")
 	}
@@ -100,10 +104,10 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("decode trailing config document: %w", err)
 	}
 
-	return validate(raw)
+	return validate(raw, access)
 }
 
-func validate(raw rawConfig) (Config, error) {
+func validate(raw rawConfig, access func(string, uint32) error) (Config, error) {
 	var problems []string
 	requireText := func(name, value string) {
 		if strings.TrimSpace(value) == "" {
@@ -218,7 +222,7 @@ func validate(raw rawConfig) (Config, error) {
 				problems = append(problems, fmt.Sprintf("repository_roots[%d].path must be an accessible directory", i))
 				continue
 			}
-			if err := unix.Access(canonical, unix.R_OK|unix.W_OK|unix.X_OK); err != nil {
+			if err := access(canonical, unix.R_OK|unix.W_OK|unix.X_OK); err != nil {
 				problems = append(problems, fmt.Sprintf("repository_roots[%d].path must be readable, writable, and searchable by the runtime user", i))
 				continue
 			}
