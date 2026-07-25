@@ -133,18 +133,18 @@ func TestAPIRealRepositoryLifecycleSecurityLimitsAndInvalidation(t *testing.T) {
 	if got := strings.TrimSpace(fixture.git("log", "-1", "--format=%s")); got != "API commit" {
 		t.Fatalf("API commit was not created: %q", got)
 	}
-	persisted, err := fixture.database.GetOperation(context.Background(), committed.ID)
-	if err != nil || persisted.State != operations.StateSucceeded || persisted.StateBefore == nil || persisted.StateAfter == nil {
-		t.Fatalf("operation was not persisted: %+v err=%v", persisted, err)
+	persisted := waitPersistedAPIOperation(t, fixture.database, committed.ID, operations.StateSucceeded)
+	if persisted.StateBefore == nil || persisted.StateAfter == nil {
+		t.Fatalf("operation snapshots were not persisted: %+v", persisted)
 	}
 	failed, err := fixture.server.Git.Push(fixture.repo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitAPIOperation(t, fixture.manager, failed.ID, operations.StateFailed)
-	persistedFailure, err := fixture.database.GetOperation(context.Background(), failed.ID)
-	if err != nil || persistedFailure.State != operations.StateFailed || persistedFailure.StateBefore == nil || persistedFailure.StateAfter == nil {
-		t.Fatalf("failed operation snapshots were not persisted: %+v err=%v", persistedFailure, err)
+	persistedFailure := waitPersistedAPIOperation(t, fixture.database, failed.ID, operations.StateFailed)
+	if persistedFailure.StateBefore == nil || persistedFailure.StateAfter == nil {
+		t.Fatalf("failed operation snapshots were not persisted: %+v", persistedFailure)
 	}
 
 	restartedManager := operations.NewManager()
@@ -485,6 +485,25 @@ func waitAPIOperation(t *testing.T, manager *operations.Manager, id string, want
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("operation %s did not complete", id)
+	return operations.Record{}
+}
+
+func waitPersistedAPIOperation(t *testing.T, database *store.Store, id string, want operations.State) operations.Record {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	var last operations.Record
+	var lastErr error
+	for time.Now().Before(deadline) {
+		last, lastErr = database.GetOperation(context.Background(), id)
+		if lastErr == nil && (last.State == operations.StateSucceeded || last.State == operations.StateFailed || last.State == operations.StateCancelled) {
+			if last.State != want {
+				t.Fatalf("persisted operation %s state=%s want=%s stderr=%s", id, last.State, want, last.Stderr)
+			}
+			return last
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("persisted operation %s did not complete: last=%+v err=%v", id, last, lastErr)
 	return operations.Record{}
 }
 
