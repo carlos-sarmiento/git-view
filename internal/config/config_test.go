@@ -97,8 +97,12 @@ func TestLoadRejectsRepositoryRootWithoutRuntimeWriteAccess(t *testing.T) {
 	home := t.TempDir()
 	state := filepath.Join(home, "state")
 	root := filepath.Join(home, "repos")
-	// Make the fixture traversable by the unprivileged helper used when the
-	// outer test process is root. The repository root itself remains read-only.
+	// Make the Go test temp directory and fixture traversable by the
+	// unprivileged helper used when the outer test process is root. The
+	// repository root itself remains read-only.
+	if err := os.Chmod(filepath.Dir(home), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
