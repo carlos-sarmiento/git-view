@@ -46,6 +46,47 @@ GitViewer deliberately inherits the runtime user's `HOME`, Git configuration,
 SSH agent, credential helpers, signing configuration, hooks, filters, and LFS
 behavior. It never stores provider credentials.
 
+## Homebrew installation
+
+The Homebrew formula supports Linux x86_64 and builds GitViewer from its
+private Git repository. Before installing or upgrading, verify that the
+user running Homebrew has an SSH key authorized for the repository:
+
+```bash
+ssh -T git@git.example.invalid
+git ls-remote ssh://git@git.example.invalid/example/git-view.git HEAD
+```
+
+Add and trust the project tap, then install GitViewer:
+
+```bash
+brew tap example/tap https://git.example.invalid/example/homebrew-tap.git
+brew trust example/tap
+brew install gitviewer
+```
+
+Create the required configuration from the installed example and replace every
+placeholder. Every repository root and the database parent directory in the
+configuration must already exist.
+
+```bash
+cp "$(brew --prefix)/etc/gitviewer/config.example.yaml" \
+  "$(brew --prefix)/etc/gitviewer/config.yaml"
+${EDITOR:-vi} "$(brew --prefix)/etc/gitviewer/config.yaml"
+```
+
+Start GitViewer as a Homebrew-managed service after the configuration is valid:
+
+```bash
+brew services start gitviewer
+brew services list
+```
+
+Use `brew services restart gitviewer` after configuration changes and
+`brew services stop gitviewer` to stop it. The service listens on the address
+in the configuration and should be exposed only through an authenticated
+reverse proxy.
+
 ## Configuration
 
 Copy `config.example.yaml` to
@@ -81,6 +122,9 @@ Run the main validation gate:
 make check
 ```
 
+`VERSION` is the canonical release version. `make check` verifies that it
+matches both `web/package.json` and the OpenAPI document.
+
 ## Production build
 
 ```bash
@@ -88,7 +132,8 @@ make build
 ```
 
 The build order matters: Vite writes `web/dist`, then Go embeds those assets in
-`dist/gitviewer`. No frontend files are required beside the resulting binary.
+`dist/gitviewer`. The build injects `VERSION` into `gitviewer --version`; no
+frontend files are required beside the resulting binary.
 
 ## User service deployment
 

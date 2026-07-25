@@ -4,14 +4,19 @@ GO ?= go
 BUN ?= bun
 CONFIG ?=
 DIST_DIR ?= dist
+VERSION := $(shell tr -d '[:space:]' < VERSION)
+GO_LDFLAGS ?= -s -w
 
-.PHONY: dev web-install format lint test check build e2e package
+.PHONY: dev web-install version-check format lint test check build e2e package
 
 dev:
 	CONFIG="$(CONFIG)" GO="$(GO)" BUN="$(BUN)" ./scripts/dev.sh
 
 web-install:
 	cd web && $(BUN) install --frozen-lockfile
+
+version-check:
+	./scripts/check-version.sh
 
 format:
 	$(GO) fmt ./...
@@ -25,12 +30,14 @@ test:
 	$(GO) test ./...
 	cd web && $(BUN) run test
 
-check: lint test build
+check: version-check lint test build
 
-build:
+build: version-check
 	cd web && $(BUN) run build
 	mkdir -p $(DIST_DIR)
-	$(GO) build -trimpath -ldflags "-s -w" -o $(DIST_DIR)/gitviewer ./cmd/gitviewer
+	$(GO) build -trimpath -buildvcs=false \
+		-ldflags "$(GO_LDFLAGS) -X main.version=$(VERSION)" \
+		-o $(DIST_DIR)/gitviewer ./cmd/gitviewer
 
 e2e: build
 	cd web && $(BUN) run test:e2e
