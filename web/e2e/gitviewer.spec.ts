@@ -650,11 +650,21 @@ test("captures light and dark visual smoke for primary and empty/error surfaces"
   };
 
   for (const theme of ["light", "dark"] as const) {
+    const preferencesLoaded = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === "/api/v1/preferences/ui",
+    );
     await page.goto("/");
-    const desiredButton = page.getByRole("button", {
-      name: theme === "light" ? "Use light theme" : "Use dark theme",
-    });
-    if (await desiredButton.isVisible()) await desiredButton.click();
+    await preferencesLoaded;
+    await expect(page.getByRole("heading", { name: "What needs attention?" })).toBeVisible();
+    if ((await page.locator("html").getAttribute("data-theme")) !== theme) {
+      await page
+        .getByRole("button", {
+          name: theme === "light" ? "Use light theme" : "Use dark theme",
+        })
+        .click();
+    }
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await capture(`dashboard-${theme}-1440x900`);
 
