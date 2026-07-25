@@ -1,5 +1,5 @@
-// Command gitviewer is the service entrypoint. The HTTP composition root is
-// intentionally kept small; package behavior remains independently testable.
+// Command gitviewer runs the service and manages its per-user installation.
+// The HTTP composition root remains independently testable.
 package main
 
 import (
@@ -29,13 +29,24 @@ var version = "dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		slog.Error("gitviewer startup failed", "error", err)
+		slog.Error("gitviewer command failed", "error", err)
 		os.Exit(1)
 	}
 }
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "setup" {
+		return runSetup(args[1:])
+	}
+
 	flags := flag.NewFlagSet("gitviewer", flag.ContinueOnError)
+	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "Usage: gitviewer [--config PATH] [--version]")
+		fmt.Fprintln(flags.Output(), "       gitviewer setup")
+		fmt.Fprintln(flags.Output(), "\nCommands:\n  setup  Create the default config and install the user systemd service")
+		fmt.Fprintln(flags.Output(), "\nOptions:")
+		flags.PrintDefaults()
+	}
 	configPath := flags.String("config", "", "path to the required GitViewer configuration")
 	showVersion := flags.Bool("version", false, "print the GitViewer version")
 	if err := flags.Parse(args); err != nil {

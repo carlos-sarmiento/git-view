@@ -67,36 +67,35 @@ brew trust example/tap
 brew install gitviewer
 ```
 
-Go and Bun are release-build dependencies only; Homebrew does not install them
-on the target system.
+Go and Bun are release-build dependencies only; Homebrew installs only the
+GitViewer binary.
 
-Create the required configuration from the installed example and replace every
-placeholder. Every repository root and the database parent directory in the
-configuration must already exist.
-
-```bash
-cp "$(brew --prefix)/etc/gitviewer/config.example.yaml" \
-  "$(brew --prefix)/etc/gitviewer/config.yaml"
-${EDITOR:-vi} "$(brew --prefix)/etc/gitviewer/config.yaml"
-```
-
-Start GitViewer as a Homebrew-managed service after the configuration is valid:
+Create the default configuration and install, enable, and start the user
+systemd service:
 
 ```bash
-brew services start gitviewer
-brew services list
+gitviewer setup
 ```
 
-Use `brew services restart gitviewer` after configuration changes and
-`brew services stop gitviewer` to stop it. The service listens on the address
-in the configuration and should be exposed only through an authenticated
-reverse proxy.
+The command preserves an existing `~/.config/gitviewer/conf.yaml`. When the file
+does not exist, it creates a working local-only configuration with
+`~/projects` as the repository root and creates the required state directory.
+It also installs `~/.config/systemd/user/gitviewer.service` and runs:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now gitviewer.service
+```
+
+Use `systemctl --user restart gitviewer` after configuration changes and
+`systemctl --user stop gitviewer` to stop it. Homebrew is used only to install
+and upgrade the binary; GitViewer does not define or use a Homebrew service.
 
 ## Configuration
 
-Copy `config.example.yaml` to
-`~/.config/gitviewer/config.yaml` and replace every example value. Configuration
-is strict: unknown or missing fields fail startup, and every repository root and
+Run `gitviewer setup` to create `~/.config/gitviewer/conf.yaml`, or copy
+`config.example.yaml` there and replace every example value. Configuration is
+strict: unknown or missing fields fail startup, and every repository root and
 the database parent directory must already exist.
 
 The trusted proxy host list must include the `Host` value the service receives.
@@ -115,7 +114,7 @@ bun install --frozen-lockfile
 Start the backend and Vite development server together:
 
 ```bash
-make dev CONFIG="$HOME/.config/gitviewer/config.yaml"
+make dev CONFIG="$HOME/.config/gitviewer/conf.yaml"
 ```
 
 Vite listens on `127.0.0.1:5173` and proxies `/api` to the example backend
@@ -142,12 +141,11 @@ frontend files are required beside the resulting binary.
 
 ## User service deployment
 
+Install the binary, then let it create the default configuration and user unit:
+
 ```bash
 install -Dm755 dist/gitviewer "$HOME/.local/bin/gitviewer"
-install -Dm644 packaging/systemd/gitviewer.service \
-  "$HOME/.config/systemd/user/gitviewer.service"
-systemctl --user daemon-reload
-systemctl --user enable --now gitviewer
+gitviewer setup
 ```
 
 Inspect startup and Git operation failures with:

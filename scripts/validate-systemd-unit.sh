@@ -15,7 +15,7 @@ if grep -Eq '^(User|Group)=' "${unit}"; then
   exit 1
 fi
 grep -Fq 'WorkingDirectory=%h/.local/state/gitviewer' "${unit}"
-grep -Fq 'ExecStart=%h/.local/bin/gitviewer --config %h/.config/gitviewer/config.yaml' "${unit}"
+grep -Fq 'ExecStart=%h/.local/bin/gitviewer --config %h/.config/gitviewer/conf.yaml' "${unit}"
 grep -Fq 'Restart=on-failure' "${unit}"
 grep -Fq 'NoNewPrivileges=true' "${unit}"
 grep -Fq 'PrivateTmp=true' "${unit}"
