@@ -1,0 +1,957 @@
+import {
+  getMockRepository,
+  getMockCommitDetail,
+  mockBranches,
+  mockCommits,
+  mockDiff,
+  mockExclusions,
+  mockFileContent,
+  mockOperations,
+  mockPublicConfig,
+  mockRepositories,
+  mockScans,
+  mockStatus,
+  mockTree,
+} from "./mock";
+import type {
+  Branch,
+  BranchList,
+  CommitDetail,
+  CommitFileChange,
+  CommitIdentity,
+  CommitPage,
+  CommitSummary,
+  Exclusion,
+  FileChange,
+  FileContent,
+  FileDiff,
+  GitOperation,
+  InterruptedOperationState,
+  OperationStateSnapshot,
+  PublicConfig,
+  RepositoryDetail,
+  RepositoryMetadataPatch,
+  RepositoryStatus,
+  RepositorySummary,
+  ScanSummary,
+  TreeNode,
+  UIPreferenceRecord,
+  DiscardPreview,
+} from "./types";
+
+const apiMode = import.meta.env.VITE_API_MODE ?? (import.meta.env.DEV ? "auto" : "live");
+
+interface ProblemResponse {
+  title?: string;
+  detail?: string;
+  gitFailure?: { summary?: string; followUp?: string };
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly detail = message,
+    readonly followUp?: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const isMutation = Boolean(init?.method && init.method.toUpperCase() !== "GET");
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(isMutation ? { "X-GitViewer-Request": "mutation" } : {}),
+      ...init?.headers,
+    },
+  });
+
+  if (!response.ok) {
+    const raw = await response.text();
+    let problem: ProblemResponse = {};
+    try {
+      problem = JSON.parse(raw) as ProblemResponse;
+    } catch {
+      problem = { detail: raw };
+    }
+    const detail = problem.detail || problem.gitFailure?.summary || response.statusText;
+    throw new ApiError(detail, response.status, detail, problem.gitFailure?.followUp);
+  }
+
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+async function withFallback<T>(live: () => Promise<T>, mock: () => T | Promise<T>): Promise<T> {
+  if (apiMode === "mock") return mock();
+  try {
+    return await live();
+  } catch (error) {
+    if (apiMode !== "auto") throw error;
+    return mock();
+  }
+}
+
+async function withMutationFallback<T>(
+  live: () => Promise<T>,
+  mock: () => T | Promise<T>,
+): Promise<T> {
+  if (apiMode === "mock") return mock();
+  try {
+    return await live();
+  } catch (error) {
+    if (apiMode === "auto" && !(error instanceof ApiError)) return mock();
+    throw error;
+  }
+}
+
+function unwrapList<T>(value: T[] | Record<string, T[]>): T[] {
+  if (Array.isArray(value)) return value;
+  return Object.values(value).find(Array.isArray) ?? [];
+}
+
+interface RawBranchState {
+  name?: string;
+  detached: boolean;
+  unborn: boolean;
+  headSha?: string;
+}
+
+interface RawOperationSummary {
+  kind: string;
+  state: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  createdAt: string;
+  completedAt?: string;
+}
+
+interface RawRepository {
+  id: string;
+  displayName: string;
+  alias?: string;
+  relativePath?: string;
+  rootId: string;
+  branch: RawBranchState;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  counts: RepositorySummary["counts"];
+  interruptedOperation?: RepositorySummary["operationState"];
+  attention: string[];
+  lastActivityAt?: string | null;
+  latestOperation?: RawOperationSummary | null;
+  pinned: boolean;
+  group?: string;
+  stale: boolean;
+  canonicalWorktreePath?: string;
+  canonicalGitDirectory?: string;
+  canonicalCommonGitDirectory?: string;
+}
+
+interface RawFileChange {
+  path: string;
+  originalPath?: string;
+  indexStatus: string;
+  worktreeStatus: string;
+  conflict: { conflicted: boolean; stages: number[] };
+  binary: boolean;
+  additions?: number;
+  deletions?: number;
+}
+
+interface RawRepositoryStatus {
+  repoId: string;
+  generatedAt: string;
+  changes: RawFileChange[];
+}
+
+interface RawTreeEntry {
+  name: string;
+  path: string;
+  kind: "file" | "directory" | "symlink" | "submodule";
+  status?: string;
+}
+
+interface RawTreeListing {
+  entries: RawTreeEntry[];
+}
+
+interface RawFileContent {
+  path: string;
+  content?: string;
+  mediaType?: string;
+  sizeBytes: number;
+  truncated: boolean;
+}
+
+interface RawDiff {
+  binary: boolean;
+  truncated: boolean;
+  files: Array<{
+    oldPath: string;
+    newPath: string;
+    binary: boolean;
+    hunks: Array<{
+      header: string;
+      lines: Array<{
+        oldLine?: number;
+        newLine?: number;
+        kind: "context" | "addition" | "deletion" | "no-newline";
+        content: string;
+      }>;
+    }>;
+  }>;
+}
+
+interface RawCommit {
+  sha: string;
+  parents: string[];
+  subject: string;
+  author: { name: string; email?: string };
+  authoredAt: string;
+  committedAt?: string;
+  refs: Array<{
+    name: string;
+    kind: "local-branch" | "remote-branch" | "tag" | "head";
+    current?: boolean;
+  }>;
+  relationship?: "current" | "incoming" | "outgoing" | "common";
+  lanes?: { column: number };
+}
+
+interface RawCommitDetail extends RawCommit {
+  body: string;
+  committer: CommitIdentity;
+  changedFiles: CommitFileChange[];
+}
+
+interface RawBranch {
+  name: string;
+  kind: "local" | "remote-tracking";
+  current: boolean;
+  upstream?: string;
+}
+
+interface RawOperation {
+  id: string;
+  repoId: string;
+  kind: string;
+  state: GitOperation["status"];
+  createdAt: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  displayCommand: string;
+  stdout?: { text: string };
+  stderr?: { text: string };
+  failure?: { summary: string } | null;
+  phases?: Array<{ name: string; state: string }>;
+  cancellable?: boolean;
+  followUpRequired?: boolean;
+  stateBefore?: OperationStateSnapshot;
+  stateAfter?: OperationStateSnapshot;
+}
+
+interface RawLiveOperation {
+  id: string;
+  repositoryId: string;
+  kind: string;
+  state: GitOperation["status"];
+  createdAt: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  displayCommand: string[];
+  stdout?: string;
+  stderr?: string;
+  failureCategory?: string;
+  followUpRequired?: boolean;
+  cancellable?: boolean;
+  stateBefore?: OperationStateSnapshot;
+  stateAfter?: OperationStateSnapshot;
+}
+
+interface RawScan {
+  id: string;
+  state?: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  status?: "running" | "completed" | "failed";
+  createdAt?: string;
+  startedAt?: string;
+  visited?: number;
+  found?: number;
+  excluded?: number;
+  inaccessible?: number;
+  counters?: {
+    directoriesVisited: number;
+    repositoriesAdded: number;
+    repositoriesChanged: number;
+    repositoriesUnchanged: number;
+  };
+  skips?: Array<{
+    rootId: string;
+    relativePath?: string;
+    path?: string;
+    category: string;
+    reason?: string;
+  }>;
+  errors?: Array<{
+    rootId: string;
+    relativePath?: string;
+    path?: string;
+    message?: string;
+    error?: string;
+  }>;
+  completedAt?: string | null;
+}
+
+function fileStatus(value: string, conflicted = false): FileChange["status"] {
+  if (conflicted || value === "unmerged") return "conflicted";
+  if (value === "added") return "added";
+  if (value === "deleted") return "deleted";
+  if (value === "renamed" || value === "copied") return "renamed";
+  if (value === "untracked") return "untracked";
+  return "modified";
+}
+
+function repositoryHealth(raw: RawRepository): RepositorySummary["health"] {
+  if (raw.stale) return "stale";
+  if (
+    raw.interruptedOperation ||
+    raw.attention.includes("interrupted") ||
+    raw.attention.includes("conflicted")
+  ) {
+    return "attention";
+  }
+  if (raw.attention.some((state) => ["dirty", "staged", "ahead", "behind"].includes(state))) {
+    return "dirty";
+  }
+  return "clean";
+}
+
+function normalizeRepository(raw: RawRepository | RepositorySummary): RepositorySummary {
+  if ("name" in raw) return raw;
+  return {
+    id: raw.id,
+    name: raw.displayName,
+    alias: raw.alias,
+    path: raw.canonicalWorktreePath ?? raw.relativePath ?? raw.displayName,
+    rootName: raw.rootId,
+    group: raw.group,
+    pinned: raw.pinned,
+    branch: raw.branch.detached || raw.branch.unborn ? null : (raw.branch.name ?? null),
+    detachedSha: raw.branch.detached ? raw.branch.headSha?.slice(0, 12) : undefined,
+    upstream: raw.upstream,
+    remote: raw.upstream?.split("/")[0],
+    ahead: raw.ahead,
+    behind: raw.behind,
+    health: repositoryHealth(raw),
+    counts: raw.counts,
+    operationState: raw.interruptedOperation ?? null,
+    lastActivity: raw.lastActivityAt ?? new Date(0).toISOString(),
+    lastOperation: raw.latestOperation
+      ? {
+          kind: raw.latestOperation.kind,
+          state: raw.latestOperation.state === "failed" ? "failed" : "succeeded",
+          completedAt: raw.latestOperation.completedAt ?? raw.latestOperation.createdAt,
+        }
+      : undefined,
+  };
+}
+
+function normalizeRepositoryDetail(raw: RawRepository | RepositoryDetail): RepositoryDetail {
+  if ("gitDirectory" in raw) return raw;
+  return {
+    ...normalizeRepository(raw),
+    gitDirectory: raw.canonicalGitDirectory ?? "",
+    commonGitDirectory: raw.canonicalCommonGitDirectory ?? "",
+  };
+}
+
+function normalizeStatus(raw: RawRepositoryStatus | RepositoryStatus): RepositoryStatus {
+  if ("files" in raw) return raw;
+  return {
+    repositoryId: raw.repoId,
+    refreshedAt: raw.generatedAt,
+    files: raw.changes.map((change) => {
+      const staged = change.indexStatus !== "unchanged";
+      const unstaged = change.worktreeStatus !== "unchanged";
+      const primary = unstaged ? change.worktreeStatus : change.indexStatus;
+      return {
+        path: change.path,
+        originalPath: change.originalPath,
+        status: fileStatus(primary, change.conflict.conflicted),
+        staged,
+        unstaged,
+        conflict: change.conflict.conflicted
+          ? `Stages ${change.conflict.stages.join(", ")}`
+          : undefined,
+        additions: change.additions,
+        deletions: change.deletions,
+        binary: change.binary,
+      };
+    }),
+  };
+}
+
+function normalizeTree(raw: RawTreeListing | TreeNode[]): TreeNode[] {
+  if (Array.isArray(raw)) return raw;
+  return raw.entries.map((entry) => ({
+    name: entry.name,
+    path: entry.path,
+    type: entry.kind === "directory" ? "directory" : "file",
+    status: entry.status && entry.status !== "unchanged" ? fileStatus(entry.status) : undefined,
+  }));
+}
+
+function languageForPath(path: string, mediaType?: string) {
+  if (mediaType?.includes("json")) return "json";
+  const extension = path.split(".").pop()?.toLowerCase();
+  return (
+    {
+      ts: "typescript",
+      tsx: "typescript",
+      js: "javascript",
+      jsx: "javascript",
+      go: "go",
+      css: "css",
+      html: "html",
+      md: "markdown",
+      yaml: "yaml",
+      yml: "yaml",
+      json: "json",
+    }[extension ?? ""] ?? "plaintext"
+  );
+}
+
+function normalizeFile(raw: RawFileContent | FileContent): FileContent {
+  if ("language" in raw) return raw;
+  return {
+    path: raw.path,
+    language: languageForPath(raw.path, raw.mediaType),
+    content: raw.content ?? "",
+    size: raw.sizeBytes,
+    truncated: raw.truncated,
+  };
+}
+
+function normalizeDiff(
+  raw: RawDiff | FileDiff,
+  path: string,
+  baseline: FileDiff["baseline"],
+): FileDiff {
+  if ("path" in raw) return raw;
+  const file = raw.files[0];
+  return {
+    path: file?.newPath || file?.oldPath || path,
+    baseline,
+    binary: raw.binary || Boolean(file?.binary),
+    truncated: raw.truncated,
+    hunks: (file?.hunks ?? []).map((hunk, index) => ({
+      id: `${index}-${hunk.header}`,
+      header: hunk.header,
+      lines: hunk.lines.map((line) => ({
+        oldNumber: line.oldLine,
+        newNumber: line.newLine,
+        kind: line.kind === "no-newline" ? "header" : line.kind,
+        content: line.content,
+      })),
+    })),
+  };
+}
+
+function normalizeCommit(raw: RawCommit | CommitSummary): CommitSummary {
+  if ("message" in raw) return raw;
+  return {
+    sha: raw.sha,
+    shortSha: raw.sha.slice(0, 7),
+    message: raw.subject,
+    author: raw.author.name,
+    authoredAt: raw.authoredAt,
+    parents: raw.parents,
+    lane: raw.lanes?.column ?? 0,
+    refs: raw.refs.map((ref) => ({
+      name: ref.name,
+      kind:
+        ref.current || ref.kind === "head"
+          ? "current"
+          : ref.kind === "remote-branch"
+            ? "remote"
+            : ref.kind === "tag"
+              ? "tag"
+              : "local",
+    })),
+    state:
+      raw.relationship === "incoming" || raw.relationship === "outgoing"
+        ? raw.relationship
+        : undefined,
+  };
+}
+
+function normalizeCommitPage(
+  raw:
+    | CommitPage
+    | { items: Array<RawCommit | CommitSummary>; nextCursor?: string }
+    | { commits: Array<RawCommit | CommitSummary>; nextCursor?: string },
+): CommitPage {
+  const items = "commits" in raw ? raw.commits : raw.items;
+  return { items: items.map(normalizeCommit), nextCursor: raw.nextCursor };
+}
+
+function normalizeCommitDetail(raw: RawCommitDetail | CommitDetail): CommitDetail {
+  if ("message" in raw) return raw;
+  return {
+    ...normalizeCommit(raw),
+    body: raw.body,
+    authorInfo: { name: raw.author.name, email: raw.author.email ?? "" },
+    committer: raw.committer,
+    committedAt: raw.committedAt,
+    changedFiles: raw.changedFiles,
+  };
+}
+
+function normalizeBranch(raw: RawBranch | Branch): Branch {
+  if ("ahead" in raw) return raw;
+  return {
+    name: raw.name,
+    kind: raw.kind === "remote-tracking" ? "remote" : "local",
+    current: raw.current,
+    upstream: raw.upstream,
+    ahead: 0,
+    behind: 0,
+  };
+}
+
+function normalizeOperation(raw: RawOperation | RawLiveOperation | GitOperation): GitOperation {
+  if ("status" in raw) return raw;
+  if ("repositoryId" in raw) {
+    const started = raw.startedAt ? new Date(raw.startedAt).getTime() : null;
+    const completed = raw.completedAt ? new Date(raw.completedAt).getTime() : null;
+    return {
+      id: raw.id,
+      repositoryId: raw.repositoryId,
+      repositoryName: raw.repositoryId,
+      kind: raw.kind,
+      label: raw.displayCommand.join(" ") || raw.kind.replaceAll("_", " "),
+      status: raw.state,
+      createdAt: raw.createdAt,
+      completedAt: raw.completedAt ?? undefined,
+      durationMs: started !== null && completed !== null ? completed - started : undefined,
+      summary: raw.failureCategory || raw.stdout?.split("\n").find(Boolean),
+      stdout: raw.stdout,
+      stderr: raw.stderr,
+      cancellable: raw.cancellable,
+      followUpRequired: raw.followUpRequired,
+      stateBefore: raw.stateBefore,
+      stateAfter: raw.stateAfter,
+    };
+  }
+  const started = raw.startedAt ? new Date(raw.startedAt).getTime() : null;
+  const completed = raw.completedAt ? new Date(raw.completedAt).getTime() : null;
+  return {
+    id: raw.id,
+    repositoryId: raw.repoId,
+    repositoryName: raw.repoId,
+    kind: raw.kind,
+    label: raw.displayCommand,
+    status: raw.state,
+    createdAt: raw.createdAt,
+    completedAt: raw.completedAt ?? undefined,
+    durationMs: started !== null && completed !== null ? completed - started : undefined,
+    phase: raw.phases?.find((phase) => phase.state === "running")?.name,
+    summary: raw.failure?.summary ?? raw.stdout?.text,
+    stdout: raw.stdout?.text,
+    stderr: raw.stderr?.text,
+    cancellable: raw.cancellable,
+    followUpRequired: raw.followUpRequired,
+    stateBefore: raw.stateBefore,
+    stateAfter: raw.stateAfter,
+  };
+}
+
+function normalizeScan(raw: RawScan | ScanSummary): ScanSummary {
+  if ("visited" in raw && typeof raw.visited === "number") return raw as ScanSummary;
+  const candidate = raw as RawScan;
+  const state = candidate.state ?? candidate.status ?? "running";
+  return {
+    id: candidate.id,
+    status:
+      state === "succeeded" || state === "completed"
+        ? "completed"
+        : state === "failed"
+          ? "failed"
+          : "running",
+    visited: candidate.counters?.directoriesVisited ?? candidate.visited ?? 0,
+    found:
+      candidate.found ??
+      (candidate.counters
+        ? candidate.counters.repositoriesAdded +
+          candidate.counters.repositoriesChanged +
+          candidate.counters.repositoriesUnchanged
+        : 0),
+    excluded:
+      candidate.excluded ??
+      candidate.skips?.filter((skip) => skip.category === "excluded").length ??
+      0,
+    inaccessible: candidate.inaccessible ?? candidate.errors?.length ?? 0,
+    startedAt: candidate.startedAt ?? candidate.createdAt ?? new Date(0).toISOString(),
+    completedAt: candidate.completedAt ?? undefined,
+    report: {
+      excluded: (candidate.skips ?? []).map((skip) => ({
+        rootId: skip.rootId,
+        path: skip.relativePath ?? skip.path ?? "",
+        reason: skip.reason ?? skip.category,
+        category: skip.category,
+      })),
+      errors: (candidate.errors ?? []).map((error) => ({
+        rootId: error.rootId,
+        path: error.relativePath ?? error.path ?? "",
+        error: error.message ?? error.error ?? "Discovery failed",
+      })),
+    },
+  };
+}
+
+function normalizeOperationBody(operation: string, body: unknown) {
+  if (!body || typeof body !== "object") {
+    if (operation === "pull") return { mode: "configured" };
+    if (operation === "sync") return { pullMode: "configured" };
+    return body ?? {};
+  }
+  const input = body as Record<string, unknown>;
+  if ((operation === "stage" || operation === "unstage") && input.scope === "all") {
+    return { scope: "all" };
+  }
+  if (operation === "commits") {
+    return {
+      mode: input.mode,
+      message: { summary: input.summary, body: input.body },
+      acknowledgePublishedAmend: input.acknowledgePublishedAmend ?? false,
+    };
+  }
+  if (operation === "checkout" && input.ref) return { branch: input.ref };
+  return body;
+}
+
+export const api = {
+  uiPreferences: async (): Promise<UIPreferenceRecord | null> => {
+    if (apiMode === "mock") return null;
+    try {
+      return await request<UIPreferenceRecord>("/api/v1/preferences/ui");
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  },
+  saveUIPreferences: (value: object) =>
+    withMutationFallback(
+      () =>
+        request<UIPreferenceRecord>("/api/v1/preferences/ui", {
+          method: "PUT",
+          body: JSON.stringify({ value }),
+        }),
+      (): UIPreferenceRecord => ({ key: "ui", value, updatedAt: new Date().toISOString() }),
+    ),
+  publicConfig: () =>
+    withFallback(
+      () => request<PublicConfig>("/api/v1/config/public"),
+      () => mockPublicConfig,
+    ),
+  exclusions: () =>
+    withFallback(
+      async () =>
+        unwrapList(
+          await request<Exclusion[] | { items: Exclusion[] } | { exclusions: Exclusion[] }>(
+            "/api/v1/exclusions",
+          ),
+        ),
+      () => mockExclusions,
+    ),
+  createExclusion: (input: Pick<Exclusion, "rootId" | "relativePath" | "reason">) =>
+    withMutationFallback(
+      () =>
+        request<Exclusion>("/api/v1/exclusions", {
+          method: "POST",
+          body: JSON.stringify(input),
+        }),
+      () => ({ id: `exclusion-${Date.now()}`, ...input, createdAt: new Date().toISOString() }),
+    ),
+  deleteExclusion: (id: string) =>
+    withMutationFallback(
+      () => request<void>(`/api/v1/exclusions/${id}`, { method: "DELETE" }),
+      () => undefined,
+    ),
+  registerRepository: (rootId: string, relativePath: string) =>
+    withMutationFallback(
+      async () =>
+        normalizeScan(
+          await request<RawScan | ScanSummary>("/api/v1/repositories/register", {
+            method: "POST",
+            body: JSON.stringify({ rootId, relativePath }),
+          }),
+        ),
+      () => ({
+        id: `scan-register-${Date.now()}`,
+        status: "completed",
+        visited: 1,
+        found: 1,
+        excluded: 0,
+        inaccessible: 0,
+        startedAt: new Date().toISOString(),
+      }),
+    ),
+  repositories: () =>
+    withFallback(
+      async () =>
+        unwrapList(
+          await request<
+            | Array<RawRepository | RepositorySummary>
+            | { items: Array<RawRepository | RepositorySummary> }
+          >("/api/v1/repositories"),
+        ).map(normalizeRepository),
+      () => mockRepositories,
+    ),
+  repository: (id: string) =>
+    withFallback(
+      async () =>
+        normalizeRepositoryDetail(
+          await request<RawRepository | RepositoryDetail>(`/api/v1/repositories/${id}`),
+        ),
+      () => getMockRepository(id),
+    ),
+  status: (id: string) =>
+    withFallback(
+      async () =>
+        normalizeStatus(
+          await request<RawRepositoryStatus | RepositoryStatus>(
+            `/api/v1/repositories/${id}/status`,
+          ),
+        ),
+      () => ({ ...mockStatus, repositoryId: id }),
+    ),
+  tree: (id: string) =>
+    withFallback(
+      async () =>
+        normalizeTree(
+          await request<RawTreeListing | TreeNode[]>(`/api/v1/repositories/${id}/tree`),
+        ),
+      () => mockTree,
+    ),
+  file: (id: string, path: string) =>
+    withFallback(
+      async () =>
+        normalizeFile(
+          await request<RawFileContent | FileContent>(
+            `/api/v1/repositories/${id}/files/content?path=${encodeURIComponent(path)}`,
+          ),
+        ),
+      () => ({ ...mockFileContent, path }),
+    ),
+  diff: (id: string, path: string, baseline: "staged" | "unstaged", expanded = false) =>
+    withFallback(
+      async () =>
+        normalizeDiff(
+          await request<RawDiff | FileDiff>(
+            `/api/v1/repositories/${id}/diff?path=${encodeURIComponent(path)}&scope=${baseline}&format=structured${expanded ? "&expanded=true" : ""}`,
+          ),
+          path,
+          baseline,
+        ),
+      () => ({ ...mockDiff, path, baseline }),
+    ),
+  commits: (id: string, cursor?: string) =>
+    withFallback(
+      async () =>
+        normalizeCommitPage(
+          await request<
+            | CommitPage
+            | { items: Array<RawCommit | CommitSummary>; nextCursor?: string }
+            | { commits: Array<RawCommit | CommitSummary>; nextCursor?: string }
+          >(
+            `/api/v1/repositories/${id}/commits?pageSize=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+          ),
+        ),
+      (): CommitPage => ({ items: mockCommits }),
+    ),
+  commit: (id: string, sha: string) =>
+    withFallback(
+      async () =>
+        normalizeCommitDetail(
+          await request<RawCommitDetail | CommitDetail>(
+            `/api/v1/repositories/${id}/commits/${sha}`,
+          ),
+        ),
+      () => getMockCommitDetail(sha),
+    ),
+  commitDiff: (id: string, sha: string, path?: string) =>
+    withFallback(
+      async () =>
+        normalizeDiff(
+          await request<RawDiff | FileDiff>(
+            `/api/v1/repositories/${id}/commits/${sha}/diff?format=structured${path ? `&path=${encodeURIComponent(path)}` : ""}`,
+          ),
+          path ?? sha,
+          "commit",
+        ),
+      (): FileDiff => ({ ...mockDiff, path: path ?? mockDiff.path, baseline: "commit" }),
+    ),
+  branches: (id: string) =>
+    withFallback(
+      async (): Promise<BranchList> => {
+        const response = await request<
+          | Array<RawBranch | Branch>
+          | {
+              items?: Array<RawBranch | Branch>;
+              branches?: Array<RawBranch | Branch>;
+              remotes?: string[];
+            }
+        >(`/api/v1/repositories/${id}/branches`);
+        const items = Array.isArray(response)
+          ? response
+          : (response.items ?? response.branches ?? []);
+        return {
+          items: items.map(normalizeBranch),
+          remotes: Array.isArray(response) ? [] : (response.remotes ?? []),
+        };
+      },
+      (): BranchList => ({ items: mockBranches, remotes: ["origin"] }),
+    ),
+  operations: () =>
+    withFallback(
+      async () =>
+        unwrapList(
+          await request<
+            | Array<RawOperation | RawLiveOperation | GitOperation>
+            | { items: Array<RawOperation | RawLiveOperation | GitOperation> }
+          >("/api/v1/operations?limit=30"),
+        ).map(normalizeOperation),
+      () => mockOperations,
+    ),
+  scans: () =>
+    withFallback(
+      async () =>
+        unwrapList(
+          await request<Array<RawScan | ScanSummary> | { items: Array<RawScan | ScanSummary> }>(
+            "/api/v1/scans",
+          ),
+        ).map(normalizeScan),
+      () => mockScans,
+    ),
+  rescan: () =>
+    withMutationFallback(
+      async () =>
+        normalizeScan(
+          await request<RawScan | ScanSummary>("/api/v1/scans", {
+            method: "POST",
+            body: JSON.stringify({ scope: "all-roots", rootIds: [] }),
+          }),
+        ),
+      () => ({
+        id: `scan_mock_${Date.now()}`,
+        status: "running",
+        visited: 0,
+        found: mockRepositories.length,
+        excluded: 0,
+        inaccessible: 0,
+        startedAt: new Date().toISOString(),
+      }),
+    ),
+  updateMetadata: (id: string, patch: RepositoryMetadataPatch) =>
+    withMutationFallback(
+      async () =>
+        normalizeRepositoryDetail(
+          await request<RawRepository | RepositoryDetail>(`/api/v1/repositories/${id}/metadata`, {
+            method: "PATCH",
+            body: JSON.stringify(patch),
+          }),
+        ),
+      () => ({ ...getMockRepository(id), ...patch }),
+    ),
+  discardPreview: (id: string, mode: DiscardPreview["mode"], paths: string[]) =>
+    withMutationFallback(
+      () =>
+        request<DiscardPreview>(`/api/v1/repositories/${id}/discard/preview`, {
+          method: "POST",
+          body: JSON.stringify({ mode, paths }),
+        }),
+      () => ({ mode, paths, stateToken: `state_mock_${Date.now()}` }),
+    ),
+  discard: (id: string, preview: DiscardPreview) =>
+    withMutationFallback(
+      async () =>
+        normalizeOperation(
+          await request<RawLiveOperation | GitOperation>(`/api/v1/repositories/${id}/discard`, {
+            method: "POST",
+            body: JSON.stringify({
+              mode: preview.mode,
+              paths: preview.paths,
+              confirmation: { confirmed: true, expectedStateToken: preview.stateToken },
+            }),
+          }),
+        ),
+      () => ({
+        id: `mock-discard-${Date.now()}`,
+        repositoryId: id,
+        repositoryName: getMockRepository(id).name,
+        kind: "discard",
+        label: "discard confirmed paths",
+        status: "queued",
+        createdAt: new Date().toISOString(),
+      }),
+    ),
+  operationState: (id: string) =>
+    withFallback(
+      async () => {
+        const state = await request<InterruptedOperationState>(
+          `/api/v1/repositories/${id}/operation-state`,
+        );
+        return {
+          ...state,
+          active: state.active?.replace("_", "-") as InterruptedOperationState["active"],
+        };
+      },
+      () => ({ active: null, canContinue: false, canAbort: false, conflicts: [] }),
+    ),
+  cancelOperation: (operationId: string) =>
+    withMutationFallback(
+      async () =>
+        normalizeOperation(
+          await request<RawLiveOperation | GitOperation>(
+            `/api/v1/operations/${operationId}/cancel`,
+            { method: "POST", body: "{}" },
+          ),
+        ),
+      () => ({
+        id: operationId,
+        repositoryId: "mock",
+        repositoryName: "Mock repository",
+        kind: "cancel",
+        label: "Cancel operation",
+        status: "cancelled",
+        createdAt: new Date().toISOString(),
+      }),
+    ),
+  run: (id: string, operation: string, body?: unknown) =>
+    withMutationFallback(
+      async () => {
+        const response = await request<
+          RawLiveOperation | GitOperation | { pull: RawLiveOperation; push: RawLiveOperation }
+        >(`/api/v1/repositories/${id}/${operation}`, {
+          method: "POST",
+          body: JSON.stringify(normalizeOperationBody(operation, body)),
+        });
+        return "pull" in response
+          ? normalizeOperation(response.pull)
+          : normalizeOperation(response);
+      },
+      () => ({
+        id: `mock-${operation}-${Date.now()}`,
+        repositoryId: id,
+        repositoryName: getMockRepository(id).name,
+        kind: operation,
+        label: operation.replaceAll("-", " "),
+        status: "queued",
+        createdAt: new Date().toISOString(),
+      }),
+    ),
+};

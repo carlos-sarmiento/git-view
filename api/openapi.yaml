@@ -1,0 +1,2468 @@
+openapi: 3.1.0
+info:
+  title: GitViewer API
+  version: 0.1.0
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+  description: |
+    Structured API for GitViewer's P0 browser Git workflows. Repository working
+    directories are always resolved server-side from opaque repository IDs.
+    Mutation inputs are allowlisted domain fields; raw Git arguments and working
+    directories are intentionally absent from this contract.
+servers:
+  - url: /
+security: []
+tags:
+  - name: System
+    description: Health, browser-safe configuration, and live event delivery.
+  - name: Preferences
+    description: Persisted browser UI preferences owned and versioned by the frontend.
+  - name: Discovery
+    description: Configured-root scans and deterministic exact-path registration.
+  - name: Repositories
+    description: Global repository index, metadata, status, tree, and file reads.
+  - name: Changes
+    description: Bounded diffs and structured working-copy mutations.
+  - name: Commits
+    description: Commit creation, paginated history, details, and diffs.
+  - name: Remotes
+    description: Allowlisted fetch, pull, push, publish, and sync operations.
+  - name: Branches
+    description: Local and remote branch listing, creation, and checkout.
+  - name: Interrupted operations
+    description: Detection and recovery for Git operations that stop midway.
+  - name: Operations
+    description: Persistent operation queue, output, history, and cancellation.
+
+paths:
+  /api/v1/health:
+    get:
+      operationId: getHealth
+      tags: [System]
+      summary: Report service and dependency health
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /api/v1/config/public:
+    get:
+      operationId: getPublicConfig
+      tags: [System]
+      summary: Return browser-safe runtime limits and configured roots
+      responses:
+        "200":
+          description: Public configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicConfig"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/diagnostics:
+    get:
+      operationId: getDiagnostics
+      tags: [System]
+      summary: Report database, repository, watcher, and operation diagnostics
+      responses:
+        "200":
+          description: Current in-process diagnostics snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Diagnostics"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/preferences/ui:
+    get:
+      operationId: getUIPreference
+      tags: [Preferences]
+      summary: Return the persisted browser UI preference object
+      responses:
+        "200":
+          description: Persisted UI preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UIPreference"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      operationId: updateUIPreference
+      tags: [Preferences]
+      summary: Replace the persisted browser UI preference object
+      parameters:
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUIPreferenceRequest"
+      responses:
+        "200":
+          description: Persisted UI preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UIPreference"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/exclusions:
+    get:
+      operationId: listExclusions
+      tags: [Discovery]
+      summary: List persisted explicit discovery exclusions
+      responses:
+        "200":
+          description: Persisted exclusions
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [exclusions]
+                properties:
+                  exclusions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DiscoveryExclusion"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createExclusion
+      tags: [Discovery]
+      summary: Persist an explicit path exclusion under a configured root
+      parameters:
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDiscoveryExclusionRequest"
+      responses:
+        "201":
+          description: Exclusion created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoveryExclusion"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/exclusions/{exclusionId}:
+    delete:
+      operationId: deleteExclusion
+      tags: [Discovery]
+      summary: Delete a persisted discovery exclusion
+      parameters:
+        - $ref: "#/components/parameters/ExclusionId"
+        - $ref: "#/components/parameters/MutationGuard"
+      responses:
+        "204":
+          description: Exclusion deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/events:
+    get:
+      operationId: streamEvents
+      tags: [System]
+      summary: Stream invalidation, scan, and operation events
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        "200":
+          description: Server-Sent Events stream
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Always `no-cache`.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE frames whose data field contains an Event JSON value.
+                x-event-data-schema:
+                  $ref: "#/components/schemas/Event"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/scans:
+    get:
+      operationId: listScans
+      tags: [Discovery]
+      summary: List recent discovery scans
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/PageSize"
+        - name: state
+          in: query
+          schema:
+            $ref: "#/components/schemas/ScanState"
+      responses:
+        "200":
+          description: Scan page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanPage"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createScan
+      tags: [Discovery]
+      summary: Start an allowlisted full, root, or exact-path scan
+      parameters:
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateScanRequest"
+      responses:
+        "202":
+          description: Scan accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Scan"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/scans/{scanId}:
+    get:
+      operationId: getScan
+      tags: [Discovery]
+      summary: Get a discovery scan and its visible skip reasons
+      parameters:
+        - $ref: "#/components/parameters/ScanId"
+      responses:
+        "200":
+          description: Scan report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Scan"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories:
+    get:
+      operationId: listRepositories
+      tags: [Repositories]
+      summary: List repository dashboard summaries, optionally filtered by text
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        "200":
+          description: Repository summary page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositoryPage"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/register:
+    post:
+      operationId: registerRepository
+      tags: [Repositories]
+      summary: Register an exact path under a configured root and scan it
+      parameters:
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRepositoryRequest"
+      responses:
+        "202":
+          description: Exact-path scan accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Scan"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}:
+    get:
+      operationId: getRepository
+      tags: [Repositories]
+      summary: Get repository identity and dashboard state
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+      responses:
+        "200":
+          description: Repository
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Repository"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/metadata:
+    patch:
+      operationId: updateRepositoryMetadata
+      tags: [Repositories]
+      summary: Update user-owned repository organization metadata
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RepositoryMetadataPatch"
+      responses:
+        "200":
+          description: Updated repository
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Repository"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/status:
+    get:
+      operationId: getRepositoryStatus
+      tags: [Repositories]
+      summary: Get authoritative index and working-tree status
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+      responses:
+        "200":
+          description: Repository status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositoryStatus"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/tree:
+    get:
+      operationId: getRepositoryTree
+      tags: [Repositories]
+      summary: Browse a read-only tree at an allowlisted revision
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+      responses:
+        "200":
+          description: Tree entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TreeListing"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/files/content:
+    get:
+      operationId: getFileContent
+      tags: [Repositories]
+      summary: Read bounded file content without following escaping symlinks
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/RequiredRelativePath"
+        - name: source
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [working-tree, index, revision]
+            default: working-tree
+        - name: revision
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 256
+          description: Required only when source is `revision` and validated server-side.
+      responses:
+        "200":
+          description: Bounded file payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileContent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/LimitExceeded"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/diff:
+    get:
+      operationId: getWorkingCopyDiff
+      tags: [Changes]
+      summary: Get a bounded staged or unstaged diff
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/RequiredRelativePath"
+        - name: scope
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [staged, unstaged]
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [structured]
+            default: structured
+        - name: expanded
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Request a larger bounded response for an already truncated diff.
+      responses:
+        "200":
+          description: Diff result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Diff"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/LimitExceeded"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/stage:
+    post:
+      operationId: stageChanges
+      tags: [Changes]
+      summary: Queue staging for files, folders, or all changes
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeSelection"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/unstage:
+    post:
+      operationId: unstageChanges
+      tags: [Changes]
+      summary: Queue unstaging for files, folders, or all staged changes
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeSelection"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/discard:
+    post:
+      operationId: discardChanges
+      tags: [Changes]
+      summary: Queue tracked restore or explicitly confirmed untracked deletion
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiscardRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/discard/preview:
+    post:
+      operationId: previewDiscardChanges
+      tags: [Changes]
+      summary: Create a state token for an exact destructive-change preview
+      description: |
+        Recomputes the selected paths and returns the opaque token required by
+        the matching discard request. A repository change invalidates the token.
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiscardPreviewRequest"
+      responses:
+        "200":
+          description: Current discard preview and state token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscardPreview"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/commits:
+    get:
+      operationId: listCommits
+      tags: [Commits]
+      summary: List a paginated, structured history graph
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/PageSize"
+        - name: branch
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 256
+          description: Validated local or remote-tracking ref; defaults to the selected branch.
+      responses:
+        "200":
+          description: Commit page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitPage"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createCommit
+      tags: [Commits]
+      summary: Queue a staged, all-tracked, or amend commit
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCommitRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/commits/{sha}:
+    get:
+      operationId: getCommit
+      tags: [Commits]
+      summary: Get commit metadata and changed-file summary
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/CommitSha"
+      responses:
+        "200":
+          description: Commit detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/commits/{sha}/diff:
+    get:
+      operationId: getCommitDiff
+      tags: [Commits]
+      summary: Get a bounded commit or commit-file diff
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/CommitSha"
+        - $ref: "#/components/parameters/RelativePath"
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [structured, patch]
+            default: structured
+      responses:
+        "200":
+          description: Commit diff
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Diff"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/LimitExceeded"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/fetch:
+    post:
+      operationId: fetchRepository
+      tags: [Remotes]
+      summary: Queue a fetch from a configured remote
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FetchRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/pull:
+    post:
+      operationId: pullRepository
+      tags: [Remotes]
+      summary: Queue a configured pull or one-shot pull with rebase
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PullRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/push:
+    post:
+      operationId: pushRepository
+      tags: [Remotes]
+      summary: Queue a push of the current branch to its upstream
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/publish:
+    post:
+      operationId: publishRepositoryBranch
+      tags: [Remotes]
+      summary: Queue current-branch publication and upstream setup
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublishRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/sync:
+    post:
+      operationId: syncRepository
+      tags: [Remotes]
+      summary: Queue distinct pull then push phases
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncRequest"
+      responses:
+        "202":
+          description: Pull and push phases queued independently
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncOperations"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/branches:
+    get:
+      operationId: listBranches
+      tags: [Branches]
+      summary: List local and remote-tracking branches
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - name: search
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        "200":
+          description: Branches
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, remotes]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Branch"
+                  remotes:
+                    type: array
+                    uniqueItems: true
+                    items:
+                      type: string
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createBranch
+      tags: [Branches]
+      summary: Queue branch creation from a validated source
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBranchRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/checkout:
+    post:
+      operationId: checkoutBranch
+      tags: [Branches]
+      summary: Queue checkout of a known local branch
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/operation-state:
+    get:
+      operationId: getInterruptedOperationState
+      tags: [Interrupted operations]
+      summary: Detect interrupted Git state from repository metadata
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+      responses:
+        "200":
+          description: Current interrupted operation, if any
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InterruptedOperationState"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/operation-state/continue:
+    post:
+      operationId: continueInterruptedOperation
+      tags: [Interrupted operations]
+      summary: Queue the operation-specific continue command when ready
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/repositories/{repoId}/operation-state/abort:
+    post:
+      operationId: abortInterruptedOperation
+      tags: [Interrupted operations]
+      summary: Queue an explicitly confirmed operation-specific abort
+      parameters:
+        - $ref: "#/components/parameters/RepoId"
+        - $ref: "#/components/parameters/MutationGuard"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmationRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/OperationAccepted"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/operations:
+    get:
+      operationId: listOperations
+      tags: [Operations]
+      summary: List persistent operation history
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        "200":
+          description: Operation page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationPage"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/operations/{operationId}:
+    get:
+      operationId: getOperation
+      tags: [Operations]
+      summary: Get one operation and bounded output
+      parameters:
+        - $ref: "#/components/parameters/OperationId"
+      responses:
+        "200":
+          description: Operation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/v1/operations/{operationId}/cancel:
+    post:
+      operationId: cancelOperation
+      tags: [Operations]
+      summary: Cancel a queued operation or request safe cancellation
+      parameters:
+        - $ref: "#/components/parameters/OperationId"
+        - $ref: "#/components/parameters/MutationGuard"
+      responses:
+        "202":
+          description: Cancellation requested
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        default:
+          $ref: "#/components/responses/Error"
+
+components:
+  parameters:
+    RepoId:
+      name: repoId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/OpaqueId"
+    ScanId:
+      name: scanId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/OpaqueId"
+    OperationId:
+      name: operationId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/OpaqueId"
+    ExclusionId:
+      name: exclusionId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/OpaqueId"
+    CommitSha:
+      name: sha
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[0-9a-fA-F]{40,64}$"
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema:
+        type: string
+        maxLength: 512
+    PageSize:
+      name: pageSize
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    RelativePath:
+      name: path
+      in: query
+      required: false
+      schema:
+        $ref: "#/components/schemas/RelativePath"
+    RequiredRelativePath:
+      name: path
+      in: query
+      required: true
+      schema:
+        $ref: "#/components/schemas/RelativePath"
+    MutationGuard:
+      name: X-GitViewer-Request
+      in: header
+      required: true
+      description: Same-origin mutation marker validated together with Host and Origin.
+      schema:
+        type: string
+        const: mutation
+
+  responses:
+    OperationAccepted:
+      description: Structured operation queued
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Operation"
+    Error:
+      description: Request failed
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Conflict:
+      description: Request conflicts with current repository or operation state
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    LimitExceeded:
+      description: Configured output limit exceeded
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    ServiceUnavailable:
+      description: Required dependency is unhealthy
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+
+  schemas:
+    OpaqueId:
+      type: string
+      minLength: 1
+    RelativePath:
+      type: string
+      minLength: 1
+      maxLength: 4096
+      description: Repository-relative path; absolute paths and parent traversal are rejected.
+    Timestamp:
+      type: string
+      format: date-time
+    UIPreferenceValue:
+      type: object
+      additionalProperties: true
+      description: Frontend-owned, versionable UI preference fields.
+    UIPreference:
+      type: object
+      additionalProperties: false
+      required: [key, value, updatedAt]
+      properties:
+        key:
+          type: string
+          const: ui
+        value:
+          $ref: "#/components/schemas/UIPreferenceValue"
+        updatedAt:
+          $ref: "#/components/schemas/Timestamp"
+    UpdateUIPreferenceRequest:
+      type: object
+      additionalProperties: false
+      required: [value]
+      properties:
+        value:
+          $ref: "#/components/schemas/UIPreferenceValue"
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, detail]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri-reference
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status, version, git, database, dataDirectory]
+      properties:
+        status:
+          type: string
+          enum: [healthy, degraded, unhealthy]
+        version:
+          type: string
+        git:
+          $ref: "#/components/schemas/DependencyHealth"
+        database:
+          $ref: "#/components/schemas/DependencyHealth"
+        dataDirectory:
+          $ref: "#/components/schemas/DependencyHealth"
+    DependencyHealth:
+      type: object
+      additionalProperties: false
+      required: [healthy]
+      properties:
+        healthy:
+          type: boolean
+        message:
+          type: string
+    Diagnostics:
+      type: object
+      additionalProperties: false
+      required:
+        - database
+        - repositories
+        - repositoryError
+        - watcher
+        - sseClients
+        - operations
+        - latestScan
+      properties:
+        database:
+          $ref: "#/components/schemas/DependencyHealth"
+        repositories:
+          $ref: "#/components/schemas/RepositoryDiagnostics"
+        repositoryError:
+          type: string
+        watcher:
+          $ref: "#/components/schemas/WatcherDiagnostics"
+        sseClients:
+          type: integer
+          minimum: 0
+        operations:
+          $ref: "#/components/schemas/OperationDiagnostics"
+        latestScan:
+          oneOf:
+            - $ref: "#/components/schemas/LatestScanDiagnostics"
+            - type: "null"
+    RepositoryDiagnostics:
+      type: object
+      additionalProperties: false
+      required: [total, active, stale]
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        active:
+          type: integer
+          minimum: 0
+        stale:
+          type: integer
+          minimum: 0
+    WatcherDiagnostics:
+      type: object
+      additionalProperties: false
+      required: [healthy, activePollers, fallback]
+      properties:
+        healthy:
+          type: boolean
+        activePollers:
+          type: integer
+          minimum: 0
+        fallback:
+          type: string
+          enum: [polling]
+    OperationDiagnostics:
+      type: object
+      additionalProperties: false
+      required: [total, queued, running, succeeded, failed, cancelled]
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        queued:
+          type: integer
+          minimum: 0
+        running:
+          type: integer
+          minimum: 0
+        succeeded:
+          type: integer
+          minimum: 0
+        failed:
+          type: integer
+          minimum: 0
+        cancelled:
+          type: integer
+          minimum: 0
+    LatestScanDiagnostics:
+      type: object
+      additionalProperties: false
+      required: [id, status, durationMs, found, errors]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [running, completed, failed]
+        durationMs:
+          type: integer
+          minimum: 0
+        found:
+          type: integer
+          minimum: 0
+        errors:
+          type: integer
+          minimum: 0
+    PublicConfig:
+      type: object
+      additionalProperties: false
+      required: [roots, limits, refresh]
+      properties:
+        roots:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/PublicRoot"
+        limits:
+          $ref: "#/components/schemas/PublicLimits"
+        refresh:
+          $ref: "#/components/schemas/PublicRefresh"
+    PublicRoot:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          $ref: "#/components/schemas/OpaqueId"
+        name:
+          type: string
+    PublicLimits:
+      type: object
+      additionalProperties: false
+      required: [maxDiffBytes, maxDiffLines, maxFileViewBytes]
+      properties:
+        maxDiffBytes:
+          type: integer
+          minimum: 1
+        maxDiffLines:
+          type: integer
+          minimum: 1
+        maxFileViewBytes:
+          type: integer
+          minimum: 1
+    PublicRefresh:
+      type: object
+      additionalProperties: false
+      required: [dashboardIntervalMs, activeRepositoryDebounceMs]
+      properties:
+        dashboardIntervalMs:
+          type: integer
+          minimum: 100
+        activeRepositoryDebounceMs:
+          type: integer
+          minimum: 0
+    CreateScanRequest:
+      type: object
+      additionalProperties: false
+      required: [scope]
+      properties:
+        scope:
+          type: string
+          enum: [all-roots, roots, exact-paths]
+        rootIds:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/OpaqueId"
+        exactPaths:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: object
+            additionalProperties: false
+            required: [rootId, relativePath]
+            properties:
+              rootId:
+                $ref: "#/components/schemas/OpaqueId"
+              relativePath:
+                $ref: "#/components/schemas/RelativePath"
+      allOf:
+        - if:
+            properties:
+              scope:
+                const: roots
+          then:
+            required: [rootIds]
+        - if:
+            properties:
+              scope:
+                const: exact-paths
+          then:
+            required: [exactPaths]
+    ScanState:
+      type: string
+      enum: [queued, running, succeeded, failed, cancelled]
+    Scan:
+      type: object
+      additionalProperties: false
+      required: [id, state, scope, createdAt, counters, roots]
+      properties:
+        id:
+          $ref: "#/components/schemas/OpaqueId"
+        state:
+          $ref: "#/components/schemas/ScanState"
+        scope:
+          type: string
+          enum: [all-roots, roots, exact-paths]
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        startedAt:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        completedAt:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        elapsedMs:
+          type: integer
+          minimum: 0
+        cancelled:
+          type: boolean
+        counters:
+          $ref: "#/components/schemas/ScanCounters"
+        roots:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScanRootResult"
+        skips:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScanSkip"
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScanError"
+    ScanCounters:
+      type: object
+      additionalProperties: false
+      required:
+        - directoriesVisited
+        - candidatesValidated
+        - repositoriesAdded
+        - repositoriesChanged
+        - repositoriesUnchanged
+        - repositoriesStale
+        - repositoriesRemoved
+      properties:
+        directoriesVisited: { type: integer, minimum: 0 }
+        candidatesValidated: { type: integer, minimum: 0 }
+        repositoriesAdded: { type: integer, minimum: 0 }
+        repositoriesChanged: { type: integer, minimum: 0 }
+        repositoriesUnchanged: { type: integer, minimum: 0 }
+        repositoriesStale: { type: integer, minimum: 0 }
+        repositoriesRemoved: { type: integer, minimum: 0 }
+    ScanRootResult:
+      type: object
+      additionalProperties: false
+      required: [rootId, state]
+      properties:
+        rootId:
+          $ref: "#/components/schemas/OpaqueId"
+        state:
+          type: string
+          enum: [queued, scanning, completed, failed]
+        message:
+          type: string
+    ScanSkip:
+      type: object
+      additionalProperties: false
+      required: [rootId, relativePath, category, reason]
+      properties:
+        rootId:
+          $ref: "#/components/schemas/OpaqueId"
+        relativePath:
+          type: string
+        category:
+          type: string
+          enum:
+            [excluded, inaccessible, invalid-repository, symlink, git-directory]
+        rule:
+          type: string
+        reason:
+          type: string
+    ScanError:
+      type: object
+      additionalProperties: false
+      required: [rootId, message]
+      properties:
+        rootId:
+          $ref: "#/components/schemas/OpaqueId"
+        relativePath:
+          type: string
+        message:
+          type: string
+    CreateDiscoveryExclusionRequest:
+      type: object
+      additionalProperties: false
+      required: [rootId, relativePath, reason]
+      properties:
+        rootId:
+          $ref: "#/components/schemas/OpaqueId"
+        relativePath:
+          $ref: "#/components/schemas/RelativePath"
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    DiscoveryExclusion:
+      type: object
+      additionalProperties: false
+      required: [id, rootId, relativePath, reason, createdAt]
+      properties:
+        id:
+          $ref: "#/components/schemas/OpaqueId"
+        rootId:
+          $ref: "#/components/schemas/OpaqueId"
+        relativePath:
+          $ref: "#/components/schemas/RelativePath"
+        reason:
+          type: string
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+    ScanPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Scan"
+        nextCursor:
+          type: string
+    RegisterRepositoryRequest:
+      type: object
+      additionalProperties: false
+      required: [rootId, relativePath]
+      properties:
+        rootId:
+          $ref: "#/components/schemas/OpaqueId"
+        relativePath:
+          $ref: "#/components/schemas/RelativePath"
+    RepositoryAttentionState:
+      type: string
+      enum:
+        [
+          clean,
+          dirty,
+          staged,
+          conflicted,
+          ahead,
+          behind,
+          diverged,
+          detached,
+          interrupted,
+          stale,
+        ]
+    RepositoryPage:
+      type: object
+      additionalProperties: false
+      required: [repositories]
+      properties:
+        repositories:
+          type: array
+          items:
+            $ref: "#/components/schemas/RepositorySummary"
+    RepositorySummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - alias
+        - path
+        - rootName
+        - group
+        - pinned
+        - branch
+        - ahead
+        - behind
+        - health
+        - counts
+        - operationState
+        - lastActivity
+        - lastOperation
+        - stale
+      properties:
+        id:
+          $ref: "#/components/schemas/OpaqueId"
+        name:
+          type: string
+        alias:
+          type: string
+        path:
+          type: string
+        rootName:
+          type: string
+        group:
+          type: string
+        pinned:
+          type: boolean
+        branch:
+          type: [string, "null"]
+        upstream:
+          type: string
+        ahead:
+          type: integer
+          minimum: 0
+        behind:
+          type: integer
+          minimum: 0
+        counts:
+          $ref: "#/components/schemas/ChangeCounts"
+        health:
+          type: string
+          enum: [clean, dirty, attention, stale]
+        operationState:
+          oneOf:
+            - $ref: "#/components/schemas/InterruptedOperationKind"
+            - type: "null"
+        lastActivity:
+          $ref: "#/components/schemas/Timestamp"
+        lastOperation:
+          oneOf:
+            - $ref: "#/components/schemas/OperationSummary"
+            - type: "null"
+        stale:
+          type: boolean
+    Repository:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - alias
+        - path
+        - rootName
+        - group
+        - pinned
+        - branch
+        - ahead
+        - behind
+        - health
+        - counts
+        - operationState
+        - lastActivity
+        - lastOperation
+        - stale
+        - gitDirectory
+        - commonGitDirectory
+      properties:
+        id:
+          $ref: "#/components/schemas/OpaqueId"
+        name:
+          type: string
+        alias:
+          type: string
+        path:
+          type: string
+        rootName:
+          type: string
+        group:
+          type: string
+        pinned:
+          type: boolean
+        branch:
+          type: [string, "null"]
+        upstream:
+          type: string
+        ahead:
+          type: integer
+          minimum: 0
+        behind:
+          type: integer
+          minimum: 0
+        health:
+          type: string
+          enum: [clean, dirty, attention, stale]
+        counts:
+          $ref: "#/components/schemas/ChangeCounts"
+        operationState:
+          oneOf:
+            - $ref: "#/components/schemas/InterruptedOperationKind"
+            - type: "null"
+        lastActivity:
+          $ref: "#/components/schemas/Timestamp"
+        lastOperation:
+          oneOf:
+            - $ref: "#/components/schemas/OperationSummary"
+            - type: "null"
+        stale:
+          type: boolean
+        gitDirectory:
+          type: string
+          readOnly: true
+        commonGitDirectory:
+          type: string
+          readOnly: true
+        worktreeLabel:
+          type: string
+          readOnly: true
+    RepositoryMetadataPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        alias:
+          type: string
+          maxLength: 128
+        pinned:
+          type: boolean
+        group:
+          type: string
+          maxLength: 128
+    BranchState:
+      type: object
+      additionalProperties: false
+      required: [detached, unborn, ahead, behind]
+      properties:
+        name:
+          type: string
+        oid:
+          type: string
+          pattern: "^[0-9a-f]{40,64}$"
+        upstream:
+          type: string
+        detached:
+          type: boolean
+        unborn:
+          type: boolean
+        ahead:
+          type: integer
+          minimum: 0
+        behind:
+          type: integer
+          minimum: 0
+    ChangeCounts:
+      type: object
+      additionalProperties: false
+      required: [staged, unstaged, untracked, conflicted]
+      properties:
+        staged: { type: integer, minimum: 0 }
+        unstaged: { type: integer, minimum: 0 }
+        untracked: { type: integer, minimum: 0 }
+        conflicted: { type: integer, minimum: 0 }
+    RepositoryStatus:
+      type: object
+      additionalProperties: false
+      required: [repositoryId, files, branchState, counts, operation, refreshedAt]
+      properties:
+        repositoryId:
+          $ref: "#/components/schemas/OpaqueId"
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/FileChange"
+        branchState:
+          $ref: "#/components/schemas/BranchState"
+        counts:
+          $ref: "#/components/schemas/ChangeCounts"
+        operation:
+          $ref: "#/components/schemas/RepositoryOperationState"
+        refreshedAt:
+          $ref: "#/components/schemas/Timestamp"
+    FileChange:
+      type: object
+      additionalProperties: false
+      required: [path, status, staged, unstaged]
+      properties:
+        path:
+          $ref: "#/components/schemas/RelativePath"
+        originalPath:
+          $ref: "#/components/schemas/RelativePath"
+        status:
+          $ref: "#/components/schemas/FileStatus"
+        staged:
+          type: boolean
+        unstaged:
+          type: boolean
+        conflict:
+          type: string
+        binary:
+          type: boolean
+    FileStatus:
+      type: string
+      enum:
+        [
+          modified,
+          type-changed,
+          added,
+          deleted,
+          renamed,
+          copied,
+          unmerged,
+          untracked,
+          conflicted,
+        ]
+    RepositoryOperationState:
+      type: object
+      additionalProperties: false
+      required: [type, inProgress, continueReady, abortAvailable]
+      properties:
+        type:
+          type: string
+          enum: [none, merge, rebase, cherry_pick, revert]
+        inProgress:
+          type: boolean
+        continueReady:
+          type: boolean
+        abortAvailable:
+          type: boolean
+        currentStep:
+          type: integer
+          minimum: 0
+        totalSteps:
+          type: integer
+          minimum: 0
+        headOid:
+          type: string
+    TreeListing:
+      type: object
+      additionalProperties: false
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/TreeNode"
+    TreeNode:
+      type: object
+      additionalProperties: false
+      required: [name, path, type]
+      properties:
+        name:
+          type: string
+        path:
+          $ref: "#/components/schemas/RelativePath"
+        type:
+          type: string
+          enum: [file, directory]
+        status:
+          $ref: "#/components/schemas/FileStatus"
+        children:
+          type: array
+          items:
+            $ref: "#/components/schemas/TreeNode"
+    FileContent:
+      type: object
+      additionalProperties: false
+      required: [path, language, content, encoding, size, truncated, binary]
+      properties:
+        path:
+          $ref: "#/components/schemas/RelativePath"
+        language:
+          type: string
+        content:
+          type: string
+        encoding:
+          type: string
+          enum: [utf-8, base64]
+        size:
+          type: integer
+          minimum: 0
+        truncated:
+          type: boolean
+        binary:
+          type: boolean
+    Diff:
+      type: object
+      additionalProperties: false
+      required: [path, baseline, binary, truncated, hunks]
+      properties:
+        path:
+          type: string
+        baseline:
+          type: string
+          enum: [staged, unstaged, commit]
+        binary:
+          type: boolean
+        truncated:
+          type: boolean
+        hunks:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiffHunk"
+    DiffHunk:
+      type: object
+      additionalProperties: false
+      required: [id, header, lines]
+      properties:
+        id:
+          type: string
+        header:
+          type: string
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiffLine"
+    DiffLine:
+      type: object
+      additionalProperties: false
+      required: [kind, content]
+      properties:
+        kind:
+          type: string
+          enum: [context, addition, deletion, header]
+        oldNumber:
+          type: integer
+          minimum: 1
+        newNumber:
+          type: integer
+          minimum: 1
+        content:
+          type: string
+    ChangeSelection:
+      type: object
+      additionalProperties: false
+      required: [scope]
+      properties:
+        scope:
+          type: string
+          enum: [files, folders, all]
+        paths:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/RelativePath"
+      if:
+        properties:
+          scope:
+            enum: [files, folders]
+      then:
+        required: [paths]
+    DiscardRequest:
+      type: object
+      additionalProperties: false
+      required: [mode, paths, confirmation]
+      properties:
+        mode:
+          type: string
+          enum: [tracked-to-index, tracked-to-head, delete-untracked]
+        paths:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/RelativePath"
+        confirmation:
+          $ref: "#/components/schemas/ConfirmationRequest"
+    DiscardPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [mode, paths]
+      properties:
+        mode:
+          type: string
+          enum: [tracked-to-index, tracked-to-head, delete-untracked]
+        paths:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/RelativePath"
+    DiscardPreview:
+      type: object
+      additionalProperties: false
+      required: [mode, paths, stateToken]
+      properties:
+        mode:
+          type: string
+          enum: [tracked-to-index, tracked-to-head, delete-untracked]
+        paths:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/RelativePath"
+        stateToken:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Pass as `confirmation.expectedStateToken` to the matching discard request.
+    ConfirmationRequest:
+      type: object
+      additionalProperties: false
+      required: [confirmed, expectedStateToken]
+      properties:
+        confirmed:
+          type: boolean
+          const: true
+        expectedStateToken:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Opaque preview/state token that prevents stale destructive actions.
+    CreateCommitRequest:
+      type: object
+      additionalProperties: false
+      required: [mode, message]
+      properties:
+        mode:
+          type: string
+          enum: [staged, all-tracked, amend]
+        message:
+          $ref: "#/components/schemas/CommitMessage"
+        acknowledgePublishedAmend:
+          type: boolean
+          default: false
+    CommitMessage:
+      type: object
+      additionalProperties: false
+      required: [summary]
+      properties:
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 998
+        body:
+          type: string
+          maxLength: 65536
+    CommitPage:
+      type: object
+      additionalProperties: false
+      required: [commits, nextCursor]
+      properties:
+        commits:
+          type: array
+          items:
+            $ref: "#/components/schemas/CommitSummary"
+        nextCursor:
+          type: string
+    CommitSummary:
+      type: object
+      additionalProperties: false
+      required: [sha, shortSha, message, author, authoredAt, parents, lane, refs]
+      properties:
+        sha:
+          type: string
+          pattern: "^[0-9a-f]{40,64}$"
+        shortSha:
+          type: string
+          pattern: "^[0-9a-f]{7,16}$"
+        message:
+          type: string
+        description:
+          type: string
+        author:
+          type: string
+        authoredAt:
+          $ref: "#/components/schemas/Timestamp"
+        parents:
+          type: array
+          items:
+            type: string
+            pattern: "^[0-9a-f]{40,64}$"
+        lane:
+          type: integer
+          minimum: 0
+        refs:
+          type: array
+          items:
+            $ref: "#/components/schemas/CommitRef"
+        state:
+          type: string
+          enum: [incoming, outgoing]
+    CommitDetail:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          sha,
+          shortSha,
+          message,
+          author,
+          authoredAt,
+          parents,
+          lane,
+          refs,
+          body,
+          authorInfo,
+          committer,
+          committedAt,
+          changedFiles,
+        ]
+      properties:
+        sha:
+          type: string
+          pattern: "^[0-9a-f]{40,64}$"
+        shortSha:
+          type: string
+          pattern: "^[0-9a-f]{7,16}$"
+        message:
+          type: string
+        description:
+          type: string
+        author:
+          type: string
+        authoredAt:
+          $ref: "#/components/schemas/Timestamp"
+        parents:
+          type: array
+          items:
+            type: string
+            pattern: "^[0-9a-f]{40,64}$"
+        lane:
+          type: integer
+          minimum: 0
+        refs:
+          type: array
+          items:
+            $ref: "#/components/schemas/CommitRef"
+        state:
+          type: string
+          enum: [incoming, outgoing]
+        body:
+          type: string
+        authorInfo:
+          $ref: "#/components/schemas/CommitIdentity"
+        committer:
+          $ref: "#/components/schemas/CommitIdentity"
+        committedAt:
+          $ref: "#/components/schemas/Timestamp"
+        changedFiles:
+          type: array
+          items:
+            $ref: "#/components/schemas/CommitFileChange"
+    CommitIdentity:
+      type: object
+      additionalProperties: false
+      required: [name, email]
+      properties:
+        name:
+          type: string
+        email:
+          type: string
+    CommitRef:
+      type: object
+      additionalProperties: false
+      required: [name, kind]
+      properties:
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [local, remote, tag, head]
+    CommitFileChange:
+      type: object
+      additionalProperties: false
+      required: [path, status, additions, deletions, binary]
+      properties:
+        path:
+          $ref: "#/components/schemas/RelativePath"
+        originalPath:
+          $ref: "#/components/schemas/RelativePath"
+        status:
+          $ref: "#/components/schemas/FileStatus"
+        additions:
+          type: integer
+          minimum: 0
+        deletions:
+          type: integer
+          minimum: 0
+        binary:
+          type: boolean
+    FetchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        remote:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Name of a configured remote; defaults to the current upstream remote.
+    PullRequest:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [configured, rebase]
+    PublishRequest:
+      type: object
+      additionalProperties: false
+      required: [remote]
+      properties:
+        remote:
+          type: string
+          minLength: 1
+          maxLength: 256
+        upstreamBranch:
+          type: string
+          maxLength: 256
+          description: Validated branch name; defaults to the current local branch name.
+    SyncRequest:
+      type: object
+      additionalProperties: false
+      required: [pullMode]
+      properties:
+        pullMode:
+          type: string
+          enum: [configured, rebase]
+    Branch:
+      type: object
+      additionalProperties: false
+      required: [name, kind, current, ahead, behind]
+      properties:
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [local, remote]
+        current:
+          type: boolean
+        upstream:
+          type: string
+        ahead:
+          type: integer
+          minimum: 0
+        behind:
+          type: integer
+          minimum: 0
+    CreateBranchRequest:
+      type: object
+      additionalProperties: false
+      required: [name, source, checkout]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Validated with `git check-ref-format --branch`.
+        source:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Known branch, tag, or full commit SHA resolved server-side.
+        checkout:
+          type: boolean
+    CheckoutRequest:
+      type: object
+      additionalProperties: false
+      required: [branch]
+      properties:
+        branch:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Existing local branch returned by the branches endpoint.
+    InterruptedOperationKind:
+      type: string
+      enum: [merge, rebase, cherry-pick, revert]
+    InterruptedOperationState:
+      type: object
+      additionalProperties: false
+      required: [active, canContinue, canAbort, conflicts]
+      properties:
+        active:
+          oneOf:
+            - $ref: "#/components/schemas/InterruptedOperationKind"
+            - type: "null"
+        canContinue:
+          type: boolean
+        canAbort:
+          type: boolean
+        guidance:
+          type: string
+        conflicts:
+          type: array
+          items:
+            $ref: "#/components/schemas/RelativePath"
+        stateToken:
+          type: string
+          description: Opaque token used to confirm abort against current state.
+    OperationState:
+      type: string
+      enum: [queued, running, succeeded, failed, cancelled]
+    OperationKind:
+      type: string
+      enum:
+        - stage
+        - unstage
+        - discard
+        - commit
+        - fetch
+        - pull
+        - push
+        - publish
+        - sync_pull
+        - sync_push
+        - create_branch
+        - checkout
+        - continue_merge
+        - continue_rebase
+        - continue_cherry_pick
+        - continue_revert
+        - abort_merge
+        - abort_rebase
+        - abort_cherry_pick
+        - abort_revert
+    Operation:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          id,
+          repositoryId,
+          commonGitDir,
+          kind,
+          parameters,
+          state,
+          createdAt,
+          displayCommand,
+          stdout,
+          stderr,
+          followUpRequired,
+          cancellable,
+        ]
+      properties:
+        id:
+          $ref: "#/components/schemas/OpaqueId"
+        repositoryId:
+          $ref: "#/components/schemas/OpaqueId"
+        commonGitDir:
+          type: string
+          description: Canonical common Git directory used as the mutation lock key.
+        kind:
+          $ref: "#/components/schemas/OperationKind"
+        parameters:
+          $ref: "#/components/schemas/OperationParameters"
+        state:
+          $ref: "#/components/schemas/OperationState"
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        startedAt:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        completedAt:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        displayCommand:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: "null"
+          description: Sanitized argument vector for display, never a shell command string.
+        stdout:
+          type: string
+        stderr:
+          type: string
+        exitCode:
+          type: [integer, "null"]
+        failureCategory:
+          type: string
+        stateBefore:
+          $ref: "#/components/schemas/RepositoryStateSnapshot"
+        stateAfter:
+          $ref: "#/components/schemas/RepositoryStateSnapshot"
+        followUpRequired:
+          type: boolean
+        cancellable:
+          type: boolean
+    OperationParameters:
+      type: object
+      additionalProperties: false
+      properties:
+        scope:
+          type: string
+          enum: [files, folders, all]
+        paths:
+          type: array
+          maxItems: 10000
+          items:
+            $ref: "#/components/schemas/RelativePath"
+        mode:
+          type: string
+          enum: [tracked-to-index, tracked-to-head, delete-untracked, staged, all-tracked, amend, configured, rebase]
+        summary:
+          type: string
+        body:
+          type: string
+        acknowledgePublishedAmend:
+          type: boolean
+        confirmed:
+          type: boolean
+        expectedStateToken:
+          type: string
+        remote:
+          type: string
+        upstreamBranch:
+          type: string
+        branch:
+          type: string
+        name:
+          type: string
+        source:
+          type: string
+        checkout:
+          type: boolean
+        operation:
+          type: string
+          enum: [merge, rebase, cherry_pick, revert]
+    OperationSummary:
+      type: object
+      additionalProperties: false
+      required: [id, kind, state]
+      properties:
+        id:
+          $ref: "#/components/schemas/OpaqueId"
+        kind:
+          $ref: "#/components/schemas/OperationKind"
+        state:
+          $ref: "#/components/schemas/OperationState"
+        completedAt:
+          $ref: "#/components/schemas/Timestamp"
+    OperationPage:
+      type: object
+      additionalProperties: false
+      required: [operations]
+      properties:
+        operations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Operation"
+    SyncOperations:
+      type: object
+      additionalProperties: false
+      required: [pull, push]
+      properties:
+        pull:
+          $ref: "#/components/schemas/Operation"
+        push:
+          $ref: "#/components/schemas/Operation"
+    GitFailureCategory:
+      type: string
+      enum:
+        - rejected
+        - conflict
+        - authentication
+        - credentials
+        - hook
+        - signing
+        - locked-index
+        - dirty-worktree
+        - invalid-ref
+        - unreachable-remote
+        - timeout
+        - cancelled
+        - unknown
+    GitFailure:
+      type: object
+      additionalProperties: false
+      required: [category, summary]
+      properties:
+        category:
+          $ref: "#/components/schemas/GitFailureCategory"
+        summary:
+          type: string
+        exitCode:
+          type: integer
+        outputTruncated:
+          type: boolean
+        followUp:
+          type: string
+    RepositoryStateSnapshot:
+      type: object
+      additionalProperties: false
+      required: [capturedAt, branch, counts, interrupted]
+      properties:
+        capturedAt:
+          $ref: "#/components/schemas/Timestamp"
+        headOid:
+          type: string
+        branch:
+          $ref: "#/components/schemas/OperationBranchSnapshot"
+        counts:
+          $ref: "#/components/schemas/ChangeCounts"
+        interrupted:
+          $ref: "#/components/schemas/OperationInterruptedSnapshot"
+        captureError:
+          type: string
+    OperationBranchSnapshot:
+      type: object
+      additionalProperties: false
+      required: [detached, unborn, ahead, behind]
+      properties:
+        name:
+          type: string
+        upstream:
+          type: string
+        detached:
+          type: boolean
+        unborn:
+          type: boolean
+        ahead:
+          type: integer
+          minimum: 0
+        behind:
+          type: integer
+          minimum: 0
+    OperationInterruptedSnapshot:
+      type: object
+      additionalProperties: false
+      required: [inProgress, continueReady, abortAvailable]
+      properties:
+        type:
+          type: string
+        inProgress:
+          type: boolean
+        continueReady:
+          type: boolean
+        abortAvailable:
+          type: boolean
+        currentStep:
+          type: integer
+          minimum: 0
+        totalSteps:
+          type: integer
+          minimum: 0
+        headOid:
+          type: string
+    Event:
+      type: object
+      additionalProperties: false
+      required: [id, type, at]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [scan, repository, operation]
+        at:
+          $ref: "#/components/schemas/Timestamp"
+        repositoryId:
+          $ref: "#/components/schemas/OpaqueId"
+        payload:
+          description: Event-specific JSON object; clients refetch authoritative resources after receipt.

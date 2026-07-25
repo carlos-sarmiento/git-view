@@ -1,0 +1,118 @@
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import type { AttentionFilter } from "../api/types";
+import { defaultSyncedUIPreferences, isValidPaneLayout } from "./preferences";
+import type {
+  ChangeListMode,
+  DiffMode,
+  PaneLayoutKey,
+  PaneLayouts,
+  RepositoryView,
+  SyncedUIPreferences,
+  Theme,
+  WorkspaceMode,
+} from "./preferences";
+
+export type { ChangeListMode, DiffMode, Theme, WorkspaceMode } from "./preferences";
+
+interface UIState {
+  theme: Theme;
+  selectedRepositoryId: string | null;
+  workspaceMode: WorkspaceMode;
+  diffMode: DiffMode;
+  changeListMode: ChangeListMode;
+  repositoryView: RepositoryView;
+  attentionFilter: AttentionFilter;
+  repositoryQuery: string;
+  selectedPath: string | null;
+  selectedBaseline: "staged" | "unstaged";
+  operationDrawerOpen: boolean;
+  railCollapsed: boolean;
+  lineWrapping: boolean;
+  paneLayouts: PaneLayouts;
+  setTheme: (theme: Theme) => void;
+  selectRepository: (id: string | null) => void;
+  setWorkspaceMode: (mode: WorkspaceMode) => void;
+  setDiffMode: (mode: DiffMode) => void;
+  setChangeListMode: (mode: ChangeListMode) => void;
+  setRepositoryView: (view: RepositoryView) => void;
+  setAttentionFilter: (filter: AttentionFilter) => void;
+  setRepositoryQuery: (query: string) => void;
+  selectPath: (path: string | null, baseline?: "staged" | "unstaged") => void;
+  setOperationDrawerOpen: (open: boolean) => void;
+  setRailCollapsed: (collapsed: boolean) => void;
+  setLineWrapping: (enabled: boolean) => void;
+  setPaneLayout: (key: PaneLayoutKey, layout: number[]) => void;
+  applySyncedPreferences: (preferences: SyncedUIPreferences) => void;
+}
+
+export function syncedPreferencesFromState(state: UIState): SyncedUIPreferences {
+  return {
+    theme: state.theme,
+    workspaceMode: state.workspaceMode,
+    diffMode: state.diffMode,
+    changeListMode: state.changeListMode,
+    repositoryView: state.repositoryView,
+    attentionFilter: state.attentionFilter,
+    operationDrawerOpen: state.operationDrawerOpen,
+    railCollapsed: state.railCollapsed,
+    lineWrapping: state.lineWrapping,
+    paneLayouts: {
+      changes: [...state.paneLayouts.changes],
+      history: [...state.paneLayouts.history],
+      files: [...state.paneLayouts.files],
+    },
+  };
+}
+
+export const useUIStore = create<UIState>()(
+  persist(
+    (set) => ({
+      ...defaultSyncedUIPreferences,
+      selectedRepositoryId: null,
+      repositoryQuery: "",
+      selectedPath: null,
+      selectedBaseline: "unstaged",
+      setTheme: (theme) => set({ theme }),
+      selectRepository: (selectedRepositoryId) =>
+        set({ selectedRepositoryId, selectedPath: null, workspaceMode: "changes" }),
+      setWorkspaceMode: (workspaceMode) => set({ workspaceMode }),
+      setDiffMode: (diffMode) => set({ diffMode }),
+      setChangeListMode: (changeListMode) => set({ changeListMode }),
+      setRepositoryView: (repositoryView) => set({ repositoryView }),
+      setAttentionFilter: (attentionFilter) => set({ attentionFilter }),
+      setRepositoryQuery: (repositoryQuery) => set({ repositoryQuery }),
+      selectPath: (selectedPath, selectedBaseline) =>
+        set((state) => ({
+          selectedPath,
+          selectedBaseline: selectedBaseline ?? state.selectedBaseline,
+        })),
+      setOperationDrawerOpen: (operationDrawerOpen) => set({ operationDrawerOpen }),
+      setRailCollapsed: (railCollapsed) => set({ railCollapsed }),
+      setLineWrapping: (lineWrapping) => set({ lineWrapping }),
+      setPaneLayout: (key, layout) =>
+        set((state) =>
+          isValidPaneLayout(key, layout)
+            ? { paneLayouts: { ...state.paneLayouts, [key]: [...layout] } }
+            : state,
+        ),
+      applySyncedPreferences: (preferences) => set(preferences),
+    }),
+    {
+      name: "gitviewer-ui-v1",
+      partialize: (state) => ({
+        theme: state.theme,
+        selectedRepositoryId: state.selectedRepositoryId,
+        workspaceMode: state.workspaceMode,
+        diffMode: state.diffMode,
+        changeListMode: state.changeListMode,
+        repositoryView: state.repositoryView,
+        attentionFilter: state.attentionFilter,
+        operationDrawerOpen: state.operationDrawerOpen,
+        railCollapsed: state.railCollapsed,
+        lineWrapping: state.lineWrapping,
+        paneLayouts: state.paneLayouts,
+      }),
+    },
+  ),
+);

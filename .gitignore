@@ -1,0 +1,13 @@
+/gitviewer
+/dist/
+/web/dist/*
+!/web/dist/.keep
+/web/node_modules/
+/.cache/
+/.tmp/
+*.db
+*.db-shm
+*.db-wal
+coverage/
+playwright-report/
+test-results/

@@ -1,0 +1,330 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "./client";
+
+function jsonResponse(value: unknown, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("live API client", () => {
+  it("loads and saves the SQLite-backed UI preference record", async () => {
+    const record = {
+      key: "ui" as const,
+      value: { theme: "light", diffMode: "inline" },
+      updatedAt: "2026-07-25T12:00:00Z",
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(record))
+      .mockResolvedValueOnce(jsonResponse(record));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.uiPreferences()).resolves.toEqual(record);
+    await expect(api.saveUIPreferences(record.value)).resolves.toEqual(record);
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/v1/preferences/ui",
+      "/api/v1/preferences/ui",
+    ]);
+    const saveInit = fetchMock.mock.calls[1]?.[1] as RequestInit;
+    expect(saveInit.method).toBe("PUT");
+    expect(saveInit.headers).toMatchObject({ "X-GitViewer-Request": "mutation" });
+    expect(JSON.parse(String(saveInit.body))).toEqual({ value: record.value });
+  });
+
+  it("treats a missing UI preference as an uninitialized record", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ detail: "not found" }, 404)));
+    await expect(api.uiPreferences()).resolves.toBeNull();
+  });
+
+  it("uses the canonical staged and unstaged diff scope query", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        path: "web/src/app/App.tsx",
+        baseline: "staged",
+        binary: false,
+        truncated: false,
+        hunks: [],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.diff("repo-1", "web/src/app/App.tsx", "staged");
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/repositories/repo-1/diff?path=web%2Fsrc%2Fapp%2FApp.tsx&scope=staged&format=structured",
+      expect.any(Object),
+    );
+  });
+
+  it("requests the expanded bounded diff explicitly", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        path: "README.md",
+        baseline: "unstaged",
+        binary: false,
+        truncated: true,
+        hunks: [],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.diff("repo-1", "README.md", "unstaged", true);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/repositories/repo-1/diff?path=README.md&scope=unstaged&format=structured&expanded=true",
+      expect.any(Object),
+    );
+  });
+
+  it("sends an OpenAPI-valid all selection without an empty paths array", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(
+        {
+          id: "op-1",
+          repositoryId: "repo-1",
+          kind: "stage",
+          state: "queued",
+          createdAt: "2026-07-25T00:00:00Z",
+          displayCommand: ["stage all changes"],
+          stdout: "",
+          stderr: "",
+          followUpRequired: false,
+        },
+        202,
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.run("repo-1", "stage", { scope: "all", paths: [] });
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({ scope: "all" });
+    expect(init.headers).toMatchObject({ "X-GitViewer-Request": "mutation" });
+  });
+
+  it("normalizes live operation safety and follow-up fields", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            id: "op-2",
+            repositoryId: "repo-1",
+            kind: "pull",
+            state: "failed",
+            createdAt: "2026-07-25T00:00:00Z",
+            displayCommand: ["pull with rebase"],
+            stdout: "",
+            stderr: "Resolve conflicts before continuing.",
+            failureCategory: "conflict",
+            followUpRequired: true,
+            cancellable: false,
+            stateBefore: {
+              capturedAt: "2026-07-25T00:00:00Z",
+              headOid: "a".repeat(40),
+              branch: {
+                name: "main",
+                detached: false,
+                unborn: false,
+                ahead: 0,
+                behind: 1,
+              },
+              counts: { staged: 0, unstaged: 1, untracked: 0, conflicted: 0 },
+              interrupted: {
+                inProgress: false,
+                continueReady: false,
+                abortAvailable: false,
+              },
+            },
+          },
+          202,
+        ),
+      ),
+    );
+
+    const operation = await api.run("repo-1", "pull", { mode: "rebase" });
+
+    expect(operation).toMatchObject({
+      label: "pull with rebase",
+      status: "failed",
+      cancellable: false,
+      followUpRequired: true,
+      stateBefore: { branch: { name: "main" } },
+    });
+  });
+
+  it("preserves history cursors and fetches live commit detail and file diff", async () => {
+    const sha = "a".repeat(40);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          commits: [
+            {
+              sha,
+              shortSha: sha.slice(0, 7),
+              message: "Wire history details",
+              author: "Avery",
+              authoredAt: "2026-07-25T00:00:00Z",
+              parents: [],
+              lane: 0,
+              refs: [],
+            },
+          ],
+          nextCursor: "100",
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          sha,
+          shortSha: sha.slice(0, 7),
+          message: "Wire history details",
+          author: "Avery",
+          authoredAt: "2026-07-25T00:00:00Z",
+          parents: [],
+          lane: 0,
+          refs: [],
+          body: "Use the live commit endpoint.",
+          authorInfo: { name: "Avery", email: "avery@example.test" },
+          committer: { name: "Avery", email: "avery@example.test" },
+          committedAt: "2026-07-25T00:00:00Z",
+          changedFiles: [{ path: "README.md", status: "modified" }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          path: "README.md",
+          baseline: "commit",
+          binary: false,
+          truncated: false,
+          hunks: [],
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const page = await api.commits("repo-1", "50");
+    const detail = await api.commit("repo-1", sha);
+    const diff = await api.commitDiff("repo-1", sha, "README.md");
+
+    expect(page.nextCursor).toBe("100");
+    expect(detail.changedFiles[0]?.path).toBe("README.md");
+    expect(diff.baseline).toBe("commit");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/v1/repositories/repo-1/commits?pageSize=100&cursor=50",
+      `/api/v1/repositories/repo-1/commits/${sha}`,
+      `/api/v1/repositories/repo-1/commits/${sha}/diff?format=structured&path=README.md`,
+    ]);
+  });
+
+  it("keeps configured remote names when no remote-tracking refs exist", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          items: [{ name: "main", kind: "local", current: true }],
+          remotes: ["backup", "origin"],
+        }),
+      ),
+    );
+
+    await expect(api.branches("repo-1")).resolves.toMatchObject({
+      items: [{ name: "main", kind: "local", current: true }],
+      remotes: ["backup", "origin"],
+    });
+  });
+
+  it("uses guarded discovery mutation contracts for exclusions and exact registration", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: "exclude-1",
+          rootId: "projects",
+          relativePath: "vendor/cache",
+          reason: "Generated content",
+          createdAt: "2026-07-25T00:00:00Z",
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            id: "scan-register-1",
+            status: "completed",
+            found: 1,
+            startedAt: "2026-07-25T00:00:00Z",
+          },
+          202,
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.createExclusion({
+      rootId: "projects",
+      relativePath: "vendor/cache",
+      reason: "Generated content",
+    });
+    await api.deleteExclusion("exclude-1");
+    const registration = await api.registerRepository("projects", "teams/signal-yard");
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/v1/exclusions",
+      "/api/v1/exclusions/exclude-1",
+      "/api/v1/repositories/register",
+    ]);
+    const createInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    const registerInit = fetchMock.mock.calls[2]?.[1] as RequestInit;
+    expect(createInit.headers).toMatchObject({ "X-GitViewer-Request": "mutation" });
+    expect(JSON.parse(String(registerInit.body))).toEqual({
+      rootId: "projects",
+      relativePath: "teams/signal-yard",
+    });
+    expect(registration).toMatchObject({ status: "completed", found: 1, visited: 0 });
+  });
+
+  it("normalizes the OpenAPI scan shape returned by rescan", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            id: "scan-1",
+            state: "running",
+            scope: "all-roots",
+            createdAt: "2026-07-25T00:00:00Z",
+            startedAt: "2026-07-25T00:00:01Z",
+            completedAt: null,
+            counters: {
+              directoriesVisited: 42,
+              repositoriesAdded: 2,
+              repositoriesChanged: 1,
+              repositoriesUnchanged: 5,
+            },
+            roots: [],
+            skips: [
+              { rootId: "projects", relativePath: "vendor", category: "excluded", reason: "rule" },
+            ],
+            errors: [],
+          },
+          202,
+        ),
+      ),
+    );
+
+    await expect(api.rescan()).resolves.toMatchObject({
+      id: "scan-1",
+      status: "running",
+      visited: 42,
+      found: 8,
+      excluded: 1,
+      startedAt: "2026-07-25T00:00:01Z",
+    });
+  });
+});

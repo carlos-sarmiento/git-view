@@ -1,0 +1,1256 @@
+package httpapi
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/carlos-sarmiento/git-view/internal/config"
+	"github.com/carlos-sarmiento/git-view/internal/discovery"
+	"github.com/carlos-sarmiento/git-view/internal/gitservice"
+	"github.com/carlos-sarmiento/git-view/internal/operations"
+	"github.com/carlos-sarmiento/git-view/internal/repository"
+	"github.com/carlos-sarmiento/git-view/internal/security"
+	"github.com/carlos-sarmiento/git-view/internal/store"
+	"github.com/carlos-sarmiento/git-view/internal/watcher"
+	webassets "github.com/carlos-sarmiento/git-view/web"
+)
+
+type Server struct {
+	Config     config.Config
+	Store      *store.Store
+	Scanner    discovery.Scanner
+	Git        gitservice.Service
+	Operations *operations.Manager
+	Events     *Broker
+	Poller     *watcher.Poller
+	Version    string
+
+	scansMu              sync.RWMutex
+	scans                map[string]*scanRecord
+	watchMu              sync.Mutex
+	watched              map[string]string
+	watchHealth          map[string]bool
+	watchCtx             context.Context
+	watchCancel          context.CancelFunc
+	operationUnsubscribe func()
+}
+
+type scanRecord struct {
+	ID          string            `json:"id"`
+	State       string            `json:"state"`
+	Scope       string            `json:"scope"`
+	CreatedAt   time.Time         `json:"createdAt"`
+	StartedAt   *time.Time        `json:"startedAt"`
+	CompletedAt *time.Time        `json:"completedAt"`
+	ElapsedMS   int64             `json:"elapsedMs"`
+	Cancelled   bool              `json:"cancelled"`
+	Counters    scanCounters      `json:"counters"`
+	Roots       []scanRootResult  `json:"roots"`
+	Skips       []scanSkip        `json:"skips,omitempty"`
+	Errors      []scanAPIError    `json:"errors,omitempty"`
+	Report      *discovery.Report `json:"-"`
+}
+
+type scanCounters struct {
+	DirectoriesVisited    int64 `json:"directoriesVisited"`
+	CandidatesValidated   int64 `json:"candidatesValidated"`
+	RepositoriesAdded     int   `json:"repositoriesAdded"`
+	RepositoriesChanged   int   `json:"repositoriesChanged"`
+	RepositoriesUnchanged int   `json:"repositoriesUnchanged"`
+	RepositoriesStale     int   `json:"repositoriesStale"`
+	RepositoriesRemoved   int   `json:"repositoriesRemoved"`
+}
+
+type scanRootResult struct {
+	RootID  string `json:"rootId"`
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+}
+
+type scanSkip struct {
+	RootID       string `json:"rootId"`
+	RelativePath string `json:"relativePath"`
+	Category     string `json:"category"`
+	Rule         string `json:"rule,omitempty"`
+	Reason       string `json:"reason"`
+}
+
+type scanAPIError struct {
+	RootID       string `json:"rootId"`
+	RelativePath string `json:"relativePath,omitempty"`
+	Message      string `json:"message"`
+}
+
+type exactScanPath struct {
+	Root         config.Root
+	RelativePath string
+}
+
+type scanExactPathRequest struct {
+	RootID       string `json:"rootId"`
+	RelativePath string `json:"relativePath"`
+}
+
+func New(config config.Config, database *store.Store, scanner discovery.Scanner, git gitservice.Service, operationManager *operations.Manager, version string) *Server {
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	pollInterval := config.ActiveRepositoryRefreshDebounce
+	if pollInterval < 100*time.Millisecond {
+		pollInterval = 100 * time.Millisecond
+	}
+	if pollInterval > time.Second {
+		pollInterval = time.Second
+	}
+	server := &Server{
+		Config: config, Store: database, Scanner: scanner, Git: git, Operations: operationManager,
+		Events: NewBroker(), Poller: watcher.NewPoller(pollInterval), Version: version,
+		scans: make(map[string]*scanRecord), watched: make(map[string]string), watchHealth: make(map[string]bool),
+		watchCtx: watchCtx, watchCancel: watchCancel,
+	}
+	server.restoreScans(context.Background())
+	if config.OperationLogRetention > 0 && database != nil {
+		if _, err := database.DeleteOperationsBefore(context.Background(), time.Now().Add(-config.OperationLogRetention)); err != nil {
+			slog.Error("prune expired Git operations", "error", err)
+		}
+	}
+	if operationManager != nil {
+		channel, unsubscribe := operationManager.Subscribe(64)
+		server.operationUnsubscribe = unsubscribe
+		go func() {
+			for event := range channel {
+				server.Events.Publish("operation", event.Operation.RepositoryID, event)
+			}
+		}()
+	}
+	return server
+}
+
+func (s *Server) Close() {
+	if s.operationUnsubscribe != nil {
+		s.operationUnsubscribe()
+	}
+	if s.watchCancel != nil {
+		s.watchCancel()
+	}
+	if s.Poller != nil {
+		s.Poller.Close()
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/v1/health", s.health)
+	api.HandleFunc("GET /api/v1/config/public", s.publicConfig)
+	api.HandleFunc("GET /api/v1/diagnostics", s.diagnostics)
+	api.HandleFunc("GET /api/v1/preferences/ui", s.getUIPreference)
+	api.HandleFunc("PUT /api/v1/preferences/ui", s.putUIPreference)
+	api.Handle("GET /api/v1/events", s.Events)
+	api.HandleFunc("GET /api/v1/scans", s.listScans)
+	api.HandleFunc("POST /api/v1/scans", s.createScan)
+	api.HandleFunc("GET /api/v1/scans/{scanId}", s.getScan)
+	api.HandleFunc("GET /api/v1/exclusions", s.listExclusions)
+	api.HandleFunc("POST /api/v1/exclusions", s.createExclusion)
+	api.HandleFunc("DELETE /api/v1/exclusions/{exclusionId}", s.deleteExclusion)
+	api.HandleFunc("GET /api/v1/repositories", s.listRepositories)
+	api.HandleFunc("POST /api/v1/repositories/register", s.registerRepository)
+	api.HandleFunc("GET /api/v1/repositories/{repoId}", s.getRepository)
+	api.HandleFunc("PATCH /api/v1/repositories/{repoId}/metadata", s.patchRepository)
+	api.HandleFunc("GET /api/v1/repositories/{repoId}/status", s.repositoryStatus)
+	api.HandleFunc("GET /api/v1/repositories/{repoId}/tree", s.repositoryTree)
+	api.HandleFunc("GET /api/v1/repositories/{repoId}/files/content", s.fileContent)
+	api.HandleFunc("GET /api/v1/repositories/{repoId}/diff", s.diff)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/stage", s.stage)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/unstage", s.unstage)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/discard/preview", s.discardPreview)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/discard", s.discard)
+	api.HandleFunc("GET /api/v1/repositories/{repoId}/commits", s.commits)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/commits", s.createCommit)
+	api.HandleFunc("GET /api/v1/repositories/{repoId}/commits/{sha}", s.commitDetail)
+	api.HandleFunc("GET /api/v1/repositories/{repoId}/commits/{sha}/diff", s.commitDiff)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/fetch", s.fetch)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/pull", s.pull)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/push", s.push)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/publish", s.publish)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/sync", s.syncRepository)
+	api.HandleFunc("GET /api/v1/repositories/{repoId}/branches", s.branches)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/branches", s.createBranch)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/checkout", s.checkout)
+	api.HandleFunc("GET /api/v1/repositories/{repoId}/operation-state", s.operationState)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/operation-state/continue", s.continueOperation)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/operation-state/abort", s.abortOperation)
+	api.HandleFunc("GET /api/v1/operations", s.listOperations)
+	api.HandleFunc("GET /api/v1/operations/{operationId}", s.getOperation)
+	api.HandleFunc("POST /api/v1/operations/{operationId}/cancel", s.cancelOperation)
+	api.HandleFunc("POST /api/v1/repositories/{repoId}/{operation}", s.runSimpleOperation)
+
+	guardedAPI := security.SecureHeaders(security.BrowserGuard(s.Config.TrustedProxy.Hosts, s.Config.TrustedProxy.Origins, api))
+	spa := security.SecureHeaders(spaHandler(webassets.Files()))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			guardedAPI.ServeHTTP(w, r)
+			return
+		}
+		spa.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) StartInitialScan(ctx context.Context) string {
+	return s.startScan(ctx, "all-roots", s.Config.RepositoryRoots, s.Config.Exclusions, nil)
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	databaseError := s.Store.Ping(r.Context())
+	dataDirectoryError := directoryAvailable(filepath.Dir(s.Config.DatabasePath))
+	status := "healthy"
+	code := http.StatusOK
+	if databaseError != nil || dataDirectoryError != nil || s.Config.GitExecutable == "" {
+		status, code = "unhealthy", http.StatusServiceUnavailable
+	}
+	writeJSON(w, code, map[string]any{
+		"status": status, "version": s.Version,
+		"git":           map[string]any{"healthy": s.Config.GitExecutable != "", "message": s.Config.GitExecutable},
+		"database":      map[string]any{"healthy": databaseError == nil, "message": errorString(databaseError)},
+		"dataDirectory": map[string]any{"healthy": dataDirectoryError == nil, "message": errorString(dataDirectoryError)},
+	})
+}
+
+func (s *Server) publicConfig(w http.ResponseWriter, _ *http.Request) {
+	roots := make([]map[string]string, 0, len(s.Config.RepositoryRoots))
+	for _, root := range s.Config.RepositoryRoots {
+		roots = append(roots, map[string]string{"id": root.ID, "name": root.Name})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"roots":   roots,
+		"limits":  map[string]any{"maxDiffBytes": s.Config.MaximumDiffBytes, "maxDiffLines": s.Config.MaximumDiffLines, "maxFileViewBytes": s.Config.MaximumFileViewBytes},
+		"refresh": map[string]any{"dashboardIntervalMs": s.Config.DashboardStatusRefreshInterval.Milliseconds(), "activeRepositoryDebounceMs": s.Config.ActiveRepositoryRefreshDebounce.Milliseconds()},
+	})
+}
+
+func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
+	repositories, repositoryErr := s.Store.ListRepositories(r.Context(), true)
+	databaseErr := s.Store.Ping(r.Context())
+	repositoryCounts := map[string]int{"total": len(repositories), "active": 0, "stale": 0}
+	for _, summary := range repositories {
+		if summary.Repository.Stale {
+			repositoryCounts["stale"]++
+		} else {
+			repositoryCounts["active"]++
+		}
+	}
+	operationCounts := map[string]int{
+		"total": 0, "queued": 0, "running": 0, "succeeded": 0, "failed": 0, "cancelled": 0,
+	}
+	for _, record := range s.Operations.List() {
+		operationCounts["total"]++
+		operationCounts[string(record.State)]++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"database":        map[string]any{"healthy": databaseErr == nil, "message": errorString(databaseErr)},
+		"repositories":    repositoryCounts,
+		"repositoryError": errorString(repositoryErr),
+		"watcher":         map[string]any{"healthy": s.watcherHealthy(), "activePollers": s.Poller.ActiveCount(), "fallback": "polling"},
+		"sseClients":      s.Events.SubscriberCount(),
+		"operations":      operationCounts,
+		"latestScan":      s.latestScanDiagnostics(time.Now().UTC()),
+	})
+}
+
+func (s *Server) latestScanDiagnostics(now time.Time) any {
+	s.scansMu.RLock()
+	defer s.scansMu.RUnlock()
+	var latest *scanRecord
+	for _, scan := range s.scans {
+		if latest == nil || scan.CreatedAt.After(latest.CreatedAt) {
+			latest = scan
+		}
+	}
+	if latest == nil {
+		return nil
+	}
+	end := now
+	if latest.CompletedAt != nil {
+		end = *latest.CompletedAt
+	}
+	started := latest.CreatedAt
+	if latest.StartedAt != nil {
+		started = *latest.StartedAt
+	}
+	return map[string]any{
+		"id": latest.ID, "status": latest.State,
+		"durationMs": end.Sub(started).Milliseconds(),
+		"found":      latest.Counters.RepositoriesAdded + latest.Counters.RepositoriesChanged + latest.Counters.RepositoriesUnchanged,
+		"errors":     len(latest.Errors),
+	}
+}
+
+func (s *Server) watcherHealthy() bool {
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	for _, healthy := range s.watchHealth {
+		if !healthy {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) listScans(w http.ResponseWriter, _ *http.Request) {
+	s.scansMu.RLock()
+	items := make([]scanRecord, 0, len(s.scans))
+	for _, scan := range s.scans {
+		items = append(items, cloneScanRecord(scan, time.Now().UTC()))
+	}
+	s.scansMu.RUnlock()
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].ID > items[j].ID
+		}
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) createScan(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Scope      string                 `json:"scope"`
+		RootIDs    []string               `json:"rootIds"`
+		ExactPaths []scanExactPathRequest `json:"exactPaths"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeProblem(w, http.StatusBadRequest, err)
+		return
+	}
+	roots, exactPaths, err := s.validateScanRequest(request.Scope, request.RootIDs, request.ExactPaths)
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, err)
+		return
+	}
+	id := s.startScan(context.Background(), request.Scope, roots, s.Config.Exclusions, exactPaths)
+	s.scansMu.RLock()
+	record := cloneScanRecord(s.scans[id], time.Now().UTC())
+	s.scansMu.RUnlock()
+	writeJSON(w, http.StatusAccepted, record)
+}
+
+func (s *Server) getScan(w http.ResponseWriter, r *http.Request) {
+	s.scansMu.RLock()
+	record, ok := s.scans[r.PathValue("scanId")]
+	if ok {
+		copy := cloneScanRecord(record, time.Now().UTC())
+		record = &copy
+	}
+	s.scansMu.RUnlock()
+	if !ok {
+		writeProblem(w, http.StatusNotFound, errors.New("scan not found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, record)
+}
+
+func (s *Server) startScan(ctx context.Context, scope string, roots []config.Root, exclusions []config.Exclusion, exactPaths []exactScanPath) string {
+	now := time.Now().UTC()
+	id := fmt.Sprintf("scan_%d", now.UnixNano())
+	record := &scanRecord{ID: id, State: "queued", Scope: scope, CreatedAt: now, Roots: make([]scanRootResult, len(roots))}
+	for index, root := range roots {
+		record.Roots[index] = scanRootResult{RootID: root.ID, State: "queued"}
+	}
+	s.scansMu.Lock()
+	s.scans[id] = record
+	queued := cloneScanRecord(record, now)
+	s.scansMu.Unlock()
+	s.persistScan(&queued)
+	s.Events.Publish("scan", "", queued)
+	mergedExclusions, exclusionErr := s.mergedExclusions(ctx, exclusions)
+	go func() {
+		if exclusionErr != nil {
+			s.finishFailedScan(record, exclusionErr)
+			return
+		}
+		s.runScan(ctx, record, roots, mergedExclusions, exactPaths)
+	}()
+	return id
+}
+
+func (s *Server) validateScanRequest(scope string, rootIDs []string, requestedExactPaths []scanExactPathRequest) ([]config.Root, []exactScanPath, error) {
+	switch scope {
+	case "all-roots":
+		if len(rootIDs) != 0 || len(requestedExactPaths) != 0 {
+			return nil, nil, errors.New("all-roots scope does not accept rootIds or exactPaths")
+		}
+		return append([]config.Root(nil), s.Config.RepositoryRoots...), nil, nil
+	case "roots":
+		if len(rootIDs) == 0 || len(requestedExactPaths) != 0 {
+			return nil, nil, errors.New("roots scope requires rootIds and does not accept exactPaths")
+		}
+		seen := make(map[string]struct{}, len(rootIDs))
+		roots := make([]config.Root, 0, len(rootIDs))
+		for _, id := range rootIDs {
+			if _, duplicate := seen[id]; duplicate {
+				return nil, nil, errors.New("rootIds must be unique")
+			}
+			root, ok := s.root(id)
+			if !ok {
+				return nil, nil, fmt.Errorf("unknown configured root %q", id)
+			}
+			seen[id] = struct{}{}
+			roots = append(roots, root)
+		}
+		return roots, nil, nil
+	case "exact-paths":
+		if len(requestedExactPaths) == 0 || len(rootIDs) != 0 {
+			return nil, nil, errors.New("exact-paths scope requires exactPaths and does not accept rootIds")
+		}
+		seenPaths := make(map[string]struct{}, len(requestedExactPaths))
+		seenRoots := make(map[string]struct{})
+		var roots []config.Root
+		exactPaths := make([]exactScanPath, 0, len(requestedExactPaths))
+		for _, requested := range requestedExactPaths {
+			root, ok := s.root(requested.RootID)
+			if !ok {
+				return nil, nil, fmt.Errorf("unknown configured root %q", requested.RootID)
+			}
+			relativePath, err := exclusionRelativePath(root.Path, requested.RelativePath)
+			if err != nil {
+				return nil, nil, err
+			}
+			key := root.ID + "\x00" + relativePath
+			if _, duplicate := seenPaths[key]; duplicate {
+				return nil, nil, errors.New("exactPaths must be unique")
+			}
+			seenPaths[key] = struct{}{}
+			exactPaths = append(exactPaths, exactScanPath{Root: root, RelativePath: relativePath})
+			if _, exists := seenRoots[root.ID]; !exists {
+				seenRoots[root.ID] = struct{}{}
+				roots = append(roots, root)
+			}
+		}
+		return roots, exactPaths, nil
+	default:
+		return nil, nil, errors.New("scope must be all-roots, roots, or exact-paths")
+	}
+}
+
+func (s *Server) mergedExclusions(ctx context.Context, configured []config.Exclusion) ([]config.Exclusion, error) {
+	merged := append([]config.Exclusion(nil), configured...)
+	if s.Store == nil {
+		return merged, nil
+	}
+	persisted, err := s.Store.ListExclusions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, exclusion := range persisted {
+		merged = append(merged, config.Exclusion{
+			RootID: exclusion.RootID, Path: exclusion.RelativePath, Reason: exclusion.Reason,
+		})
+	}
+	return merged, nil
+}
+
+func (s *Server) runScan(ctx context.Context, record *scanRecord, roots []config.Root, exclusions []config.Exclusion, exactPaths []exactScanPath) {
+	started := time.Now().UTC()
+	s.updateScan(record, func(current *scanRecord) {
+		current.State = "running"
+		current.StartedAt = &started
+	})
+
+	report := discovery.Report{ID: record.ID, StartedAt: started}
+	var scanErr error
+	if record.Scope == "exact-paths" {
+		s.runExactPathScan(ctx, record, exactPaths, &report)
+		if ctx.Err() != nil {
+			scanErr = ctx.Err()
+		}
+	} else {
+		for index, root := range roots {
+			if ctx.Err() != nil {
+				scanErr = ctx.Err()
+				break
+			}
+			s.updateScan(record, func(current *scanRecord) { current.Roots[index].State = "scanning" })
+			rootReport, err := s.Scanner.Scan(ctx, []config.Root{root}, exclusions)
+			mergeDiscoveryReport(&report, rootReport)
+			s.updateScan(record, func(current *scanRecord) {
+				current.Counters.DirectoriesVisited = report.DirectoriesVisited
+				current.Counters.CandidatesValidated = report.CandidatesValidated
+				current.Skips = s.scanSkips(report.Excluded)
+				current.Errors = s.scanErrors(report.Errors)
+				if err != nil {
+					current.Roots[index].State = "failed"
+					current.Roots[index].Message = err.Error()
+				} else {
+					current.Roots[index].State = "completed"
+				}
+			})
+			if err != nil {
+				scanErr = err
+				break
+			}
+		}
+	}
+
+	completed := time.Now().UTC()
+	report.CompletedAt = completed
+	report.Cancelled = errors.Is(scanErr, context.Canceled) || errors.Is(scanErr, context.DeadlineExceeded)
+	if scanErr == nil {
+		rootIDs := make([]string, 0, len(roots))
+		if record.Scope != "exact-paths" {
+			for _, root := range roots {
+				rootIDs = append(rootIDs, root.ID)
+			}
+		}
+		reconciled, err := s.Store.ReconcileRepositories(context.Background(), rootIDs, report.Repositories)
+		if err != nil {
+			scanErr = err
+		} else {
+			s.updateScan(record, func(current *scanRecord) {
+				current.Counters.RepositoriesAdded = reconciled.Added
+				current.Counters.RepositoriesChanged = reconciled.Updated
+				current.Counters.RepositoriesUnchanged = reconciled.Unchanged
+				current.Counters.RepositoriesStale = reconciled.Stale
+			})
+		}
+	}
+
+	s.updateScan(record, func(current *scanRecord) {
+		current.CompletedAt = &completed
+		current.ElapsedMS = completed.Sub(started).Milliseconds()
+		current.Report = &report
+		current.Counters.DirectoriesVisited = report.DirectoriesVisited
+		current.Counters.CandidatesValidated = report.CandidatesValidated
+		current.Skips = s.scanSkips(report.Excluded)
+		current.Errors = s.scanErrors(report.Errors)
+		switch {
+		case report.Cancelled:
+			current.State = "cancelled"
+			current.Cancelled = true
+		case scanErr != nil:
+			current.State = "failed"
+			current.Errors = append(current.Errors, scanAPIError{RootID: firstScanRootID(current), Message: scanErr.Error()})
+		default:
+			current.State = "succeeded"
+		}
+	})
+}
+
+func (s *Server) runExactPathScan(ctx context.Context, record *scanRecord, exactPaths []exactScanPath, report *discovery.Report) {
+	rootIndexes := make(map[string]int, len(record.Roots))
+	for index, root := range record.Roots {
+		rootIndexes[root.RootID] = index
+	}
+	seenRepositories := make(map[string]struct{})
+	for _, exact := range exactPaths {
+		if ctx.Err() != nil {
+			return
+		}
+		index := rootIndexes[exact.Root.ID]
+		s.updateScan(record, func(current *scanRecord) { current.Roots[index].State = "scanning" })
+		path := filepath.Join(exact.Root.Path, filepath.FromSlash(exact.RelativePath))
+		repo, err := s.Scanner.Register(ctx, exact.Root, path)
+		report.CandidatesValidated++
+		if err != nil {
+			report.Errors = append(report.Errors, discovery.ScanError{RootID: exact.Root.ID, Path: path, Error: err.Error()})
+		} else if _, duplicate := seenRepositories[repo.ID]; !duplicate {
+			seenRepositories[repo.ID] = struct{}{}
+			report.Repositories = append(report.Repositories, repo)
+		}
+		s.updateScan(record, func(current *scanRecord) {
+			current.Counters.CandidatesValidated = report.CandidatesValidated
+			current.Errors = s.scanErrors(report.Errors)
+		})
+	}
+	for index := range record.Roots {
+		s.updateScan(record, func(current *scanRecord) { current.Roots[index].State = "completed" })
+	}
+}
+
+func mergeDiscoveryReport(destination *discovery.Report, source discovery.Report) {
+	destination.RootsScanned = append(destination.RootsScanned, source.RootsScanned...)
+	destination.DirectoriesVisited += source.DirectoriesVisited
+	destination.CandidatesValidated += source.CandidatesValidated
+	destination.Repositories = append(destination.Repositories, source.Repositories...)
+	destination.Excluded = append(destination.Excluded, source.Excluded...)
+	destination.Errors = append(destination.Errors, source.Errors...)
+}
+
+func (s *Server) scanSkips(skips []discovery.Skip) []scanSkip {
+	result := make([]scanSkip, 0, len(skips))
+	for _, skipped := range skips {
+		category := skipped.Category
+		if category == "" {
+			category = "excluded"
+			if strings.HasPrefix(skipped.Reason, "symlink not followed") {
+				category = "symlink"
+			}
+		}
+		result = append(result, scanSkip{
+			RootID: skipped.RootID, RelativePath: s.relativeScanPath(skipped.RootID, skipped.Path),
+			Category: category, Rule: skipped.Reason, Reason: skipped.Reason,
+		})
+	}
+	return result
+}
+
+func (s *Server) scanErrors(scanErrors []discovery.ScanError) []scanAPIError {
+	result := make([]scanAPIError, 0, len(scanErrors))
+	for _, scanError := range scanErrors {
+		result = append(result, scanAPIError{
+			RootID: scanError.RootID, RelativePath: s.relativeScanPath(scanError.RootID, scanError.Path), Message: scanError.Error,
+		})
+	}
+	return result
+}
+
+func (s *Server) relativeScanPath(rootID, path string) string {
+	root, ok := s.root(rootID)
+	if !ok || path == "" {
+		return filepath.ToSlash(path)
+	}
+	relative, err := filepath.Rel(root.Path, path)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(path)
+	}
+	return filepath.ToSlash(relative)
+}
+
+func (s *Server) updateScan(record *scanRecord, update func(*scanRecord)) {
+	s.scansMu.Lock()
+	update(record)
+	copy := cloneScanRecord(record, time.Now().UTC())
+	s.scansMu.Unlock()
+	s.persistScan(&copy)
+	s.Events.Publish("scan", "", copy)
+}
+
+func (s *Server) finishFailedScan(record *scanRecord, scanErr error) {
+	completed := time.Now().UTC()
+	s.updateScan(record, func(current *scanRecord) {
+		current.State = "failed"
+		current.CompletedAt = &completed
+		current.Errors = append(current.Errors, scanAPIError{RootID: firstScanRootID(current), Message: scanErr.Error()})
+	})
+}
+
+func firstScanRootID(record *scanRecord) string {
+	if len(record.Roots) == 0 {
+		return "scan"
+	}
+	return record.Roots[0].RootID
+}
+
+func (s *Server) persistScan(record *scanRecord) {
+	if s.Store == nil || record == nil {
+		return
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		slog.Error("encode scan report", "scanId", record.ID, "error", err)
+		return
+	}
+	if err := s.Store.SaveScan(context.Background(), store.Scan{
+		ID: record.ID, State: record.State, StartedAt: scanStartedAt(record),
+		CompletedAt: record.CompletedAt, Report: raw,
+	}); err != nil {
+		slog.Error("persist scan report", "scanId", record.ID, "error", err)
+	}
+}
+
+func (s *Server) restoreScans(ctx context.Context) {
+	if s.Store == nil {
+		return
+	}
+	persisted, err := s.Store.ListScans(ctx, 100)
+	if err != nil {
+		slog.Error("restore scan reports", "error", err)
+		return
+	}
+	for _, item := range persisted {
+		var record scanRecord
+		if err := json.Unmarshal(item.Report, &record); err != nil {
+			slog.Error("decode persisted scan report", "scanId", item.ID, "error", err)
+			continue
+		}
+		record.ID = item.ID
+		record.State = item.State
+		if record.State == "completed" {
+			record.State = "succeeded"
+		}
+		if record.CreatedAt.IsZero() {
+			record.CreatedAt = item.StartedAt
+		}
+		if record.StartedAt == nil {
+			started := item.StartedAt
+			record.StartedAt = &started
+		}
+		record.CompletedAt = item.CompletedAt
+		if record.State == "queued" || record.State == "running" {
+			completed := time.Now().UTC()
+			record.State = "failed"
+			record.CompletedAt = &completed
+			record.Errors = append(record.Errors, scanAPIError{Message: "service restarted while scan was running"})
+			s.persistScan(&record)
+		}
+		copy := record
+		s.scans[record.ID] = &copy
+	}
+}
+
+func scanStartedAt(record *scanRecord) time.Time {
+	if record.StartedAt != nil {
+		return *record.StartedAt
+	}
+	return record.CreatedAt
+}
+
+func cloneScanRecord(record *scanRecord, now time.Time) scanRecord {
+	copy := *record
+	copy.Roots = append([]scanRootResult(nil), record.Roots...)
+	copy.Skips = append([]scanSkip(nil), record.Skips...)
+	copy.Errors = append([]scanAPIError(nil), record.Errors...)
+	if copy.StartedAt != nil {
+		started := *copy.StartedAt
+		copy.StartedAt = &started
+		end := now
+		if copy.CompletedAt != nil {
+			end = *copy.CompletedAt
+		}
+		copy.ElapsedMS = end.Sub(started).Milliseconds()
+	}
+	if copy.CompletedAt != nil {
+		completed := *copy.CompletedAt
+		copy.CompletedAt = &completed
+	}
+	return copy
+}
+
+func (s *Server) listRepositories(w http.ResponseWriter, r *http.Request) {
+	stored, err := s.Store.ListRepositories(r.Context(), true)
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	latestOperations, err := s.Store.LatestTerminalOperations(r.Context())
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
+	filtered := make([]repository.RepositorySummary, 0, len(stored))
+	for _, summary := range stored {
+		if search != "" && !strings.Contains(strings.ToLower(summary.Repository.DisplayName+" "+summary.Repository.Alias+" "+summary.Repository.WorktreePath), search) {
+			continue
+		}
+		filtered = append(filtered, summary)
+	}
+	items := parallelRepositorySummaries(r.Context(), filtered, 8, func(ctx context.Context, summary repository.RepositorySummary) map[string]any {
+		latest, ok := latestOperations[summary.Repository.ID]
+		if !ok {
+			return s.repositorySummary(ctx, summary, nil)
+		}
+		return s.repositorySummary(ctx, summary, &latest)
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"repositories": items})
+}
+
+func (s *Server) getRepository(w http.ResponseWriter, r *http.Request) {
+	summary, err := s.Store.GetRepository(r.Context(), r.PathValue("repoId"))
+	if errors.Is(err, sql.ErrNoRows) {
+		writeProblem(w, http.StatusNotFound, errors.New("repository not found"))
+		return
+	}
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.watchRepository(summary.Repository)
+	latestOperations, err := s.Store.LatestTerminalOperations(r.Context())
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	latest, hasLatest := latestOperations[summary.Repository.ID]
+	var latestPointer *store.OperationSummary
+	if hasLatest {
+		latestPointer = &latest
+	}
+	response := s.repositorySummary(r.Context(), summary, latestPointer)
+	response["gitDirectory"] = summary.Repository.GitDir
+	response["commonGitDirectory"] = summary.Repository.CommonGitDir
+	if summary.Repository.GitDir != summary.Repository.CommonGitDir {
+		response["worktreeLabel"] = "Linked worktree"
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) patchRepository(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Alias  *string `json:"alias"`
+		Group  *string `json:"group"`
+		Pinned *bool   `json:"pinned"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeProblem(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.Store.UpdateRepositoryMetadata(r.Context(), r.PathValue("repoId"), store.RepositoryMetadataPatch{Alias: request.Alias, Group: request.Group, Pinned: request.Pinned}); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeProblem(w, http.StatusNotFound, errors.New("repository not found"))
+		} else {
+			writeProblem(w, http.StatusBadRequest, err)
+		}
+		return
+	}
+	s.getRepository(w, r)
+}
+
+func (s *Server) registerRepository(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		RootID       string `json:"rootId"`
+		RelativePath string `json:"relativePath"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeProblem(w, http.StatusBadRequest, err)
+		return
+	}
+	roots, exactPaths, err := s.validateScanRequest("exact-paths", nil, []scanExactPathRequest{{
+		RootID: request.RootID, RelativePath: request.RelativePath,
+	}})
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, err)
+		return
+	}
+	id := s.startScan(context.Background(), "exact-paths", roots, s.Config.Exclusions, exactPaths)
+	s.scansMu.RLock()
+	record := cloneScanRecord(s.scans[id], time.Now().UTC())
+	s.scansMu.RUnlock()
+	writeJSON(w, http.StatusAccepted, record)
+}
+
+func (s *Server) repositoryStatus(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.loadRepo(w, r)
+	if !ok {
+		return
+	}
+	status, err := s.Git.Status(r.Context(), repo)
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) repositoryTree(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.loadRepo(w, r)
+	if !ok {
+		return
+	}
+	entries, err := s.Git.Tree(r.Context(), repo)
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) fileContent(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.loadRepo(w, r)
+	if !ok {
+		return
+	}
+	content, err := s.Git.FileWithOptions(r.Context(), repo, r.URL.Query().Get("path"), gitservice.FileOptions{
+		Source: r.URL.Query().Get("source"), Revision: r.URL.Query().Get("revision"),
+	})
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, content)
+}
+
+func (s *Server) diff(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.loadRepo(w, r)
+	if !ok {
+		return
+	}
+	baseline := r.URL.Query().Get("scope")
+	if baseline == "" {
+		baseline = r.URL.Query().Get("baseline")
+	}
+	expanded := false
+	if raw := r.URL.Query().Get("expanded"); raw != "" {
+		var err error
+		expanded, err = strconv.ParseBool(raw)
+		if err != nil {
+			writeProblem(w, http.StatusBadRequest, errors.New("expanded must be true or false"))
+			return
+		}
+	}
+	diff, err := s.Git.DiffWithOptions(r.Context(), repo, r.URL.Query().Get("path"), baseline, gitservice.DiffOptions{Expanded: expanded})
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, err)
+		return
+	}
+	if !expanded {
+		diff = s.boundedDiff(diff)
+	}
+	writeJSON(w, http.StatusOK, diff)
+}
+
+func (s *Server) commits(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.loadRepo(w, r)
+	if !ok {
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit == 0 {
+		limit, _ = strconv.Atoi(r.URL.Query().Get("pageSize"))
+	}
+	page, err := s.Git.History(r.Context(), repo, gitservice.HistoryOptions{Cursor: r.URL.Query().Get("cursor"), PageSize: limit, Branch: r.URL.Query().Get("branch")})
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"commits": page.Items, "nextCursor": page.NextCursor})
+}
+
+func (s *Server) branches(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.loadRepo(w, r)
+	if !ok {
+		return
+	}
+	branches, err := s.Git.Branches(r.Context(), repo)
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	remotes, err := s.Git.Remotes(r.Context(), repo)
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": branches, "remotes": remotes})
+}
+
+func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
+	if s.Config.OperationLogRetention > 0 {
+		if _, err := s.Store.DeleteOperationsBefore(r.Context(), time.Now().Add(-s.Config.OperationLogRetention)); err != nil {
+			writeProblem(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	records, err := s.Store.ListOperations(r.Context(), limit)
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"operations": records})
+}
+
+func (s *Server) getOperation(w http.ResponseWriter, r *http.Request) {
+	record, ok := s.Operations.Get(r.PathValue("operationId"))
+	if !ok {
+		persisted, err := s.Store.GetOperation(r.Context(), r.PathValue("operationId"))
+		if errors.Is(err, sql.ErrNoRows) {
+			writeProblem(w, http.StatusNotFound, errors.New("operation not found"))
+			return
+		}
+		if err != nil {
+			writeProblem(w, http.StatusInternalServerError, err)
+			return
+		}
+		record = persisted
+	}
+	writeJSON(w, http.StatusOK, record)
+}
+
+func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
+	record, err := s.Operations.Cancel(r.PathValue("operationId"))
+	if err != nil {
+		writeProblem(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, record)
+}
+
+func (s *Server) runSimpleOperation(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.loadRepo(w, r)
+	if !ok {
+		return
+	}
+	kind := r.PathValue("operation")
+	args := map[string][]string{
+		"fetch": {"fetch"}, "pull": {"pull", "--no-edit"}, "push": {"push"},
+	}[kind]
+	if len(args) == 0 {
+		writeProblem(w, http.StatusNotFound, errors.New("operation endpoint is not implemented"))
+		return
+	}
+	record, err := s.Git.EnqueueGit(repo, kind, args, true, map[string]any{})
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, record)
+}
+
+func (s *Server) repositorySummary(ctx context.Context, stored repository.RepositorySummary, latestOperation *store.OperationSummary) map[string]any {
+	repo := stored.Repository
+	name := repo.DisplayName
+	if repo.Alias != "" {
+		name = repo.Alias
+	}
+	root, _ := s.root(repo.RootID)
+	relative, _ := filepath.Rel(root.Path, repo.WorktreePath)
+	response := map[string]any{
+		"id": repo.ID, "name": name, "alias": repo.Alias, "path": filepath.ToSlash(relative),
+		"rootName": root.Name, "group": stored.Group, "pinned": stored.Pinned,
+		"branch": nil, "ahead": 0, "behind": 0, "health": "clean",
+		"counts":         map[string]int{"staged": 0, "unstaged": 0, "untracked": 0, "conflicted": 0},
+		"operationState": nil, "lastOperation": latestOperation, "lastActivity": repo.LastSeenAt, "stale": repo.Stale,
+	}
+	if repo.Stale {
+		response["health"] = "stale"
+		return response
+	}
+	status, err := s.Git.Status(ctx, repo)
+	if err != nil {
+		response["health"] = "attention"
+		return response
+	}
+	if status.Branch.Name != "" {
+		response["branch"] = status.Branch.Name
+	}
+	response["upstream"] = status.Branch.Upstream
+	response["ahead"], response["behind"] = status.Branch.Ahead, status.Branch.Behind
+	response["counts"] = map[string]int{
+		"staged": status.Counts.Staged, "unstaged": status.Counts.Unstaged,
+		"untracked": status.Counts.Untracked, "conflicted": status.Counts.Conflicted,
+	}
+	if status.Operation.InProgress {
+		response["operationState"] = strings.ReplaceAll(string(status.Operation.Type), "_", "-")
+		response["health"] = "attention"
+	} else if status.Counts.Conflicted > 0 {
+		response["health"] = "attention"
+	} else if status.Counts.Staged+status.Counts.Unstaged+status.Counts.Untracked > 0 {
+		response["health"] = "dirty"
+	}
+	return response
+}
+
+func parallelRepositorySummaries(
+	ctx context.Context,
+	repositories []repository.RepositorySummary,
+	workerLimit int,
+	summarize func(context.Context, repository.RepositorySummary) map[string]any,
+) []map[string]any {
+	items := make([]map[string]any, len(repositories))
+	if len(repositories) == 0 {
+		return items
+	}
+	if workerLimit < 1 {
+		workerLimit = 1
+	}
+	if workerLimit > len(repositories) {
+		workerLimit = len(repositories)
+	}
+	jobs := make(chan int)
+	var workers sync.WaitGroup
+	workers.Add(workerLimit)
+	for range workerLimit {
+		go func() {
+			defer workers.Done()
+			for index := range jobs {
+				items[index] = summarize(ctx, repositories[index])
+			}
+		}()
+	}
+	for index := range repositories {
+		jobs <- index
+	}
+	close(jobs)
+	workers.Wait()
+	return items
+}
+
+func (s *Server) loadRepo(w http.ResponseWriter, r *http.Request) (repository.Repository, bool) {
+	summary, err := s.Store.GetRepository(r.Context(), r.PathValue("repoId"))
+	if errors.Is(err, sql.ErrNoRows) {
+		writeProblem(w, http.StatusNotFound, errors.New("repository not found"))
+		return repository.Repository{}, false
+	}
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return repository.Repository{}, false
+	}
+	s.watchRepository(summary.Repository)
+	return summary.Repository, true
+}
+
+func (s *Server) watchRepository(repo repository.Repository) {
+	if s.Poller == nil || repo.Stale {
+		return
+	}
+	key := repo.WorktreePath + "\x00" + repo.GitDir + "\x00" + repo.CommonGitDir
+	s.watchMu.Lock()
+	if s.watched[repo.ID] == key {
+		s.watchMu.Unlock()
+		return
+	}
+	s.watched[repo.ID] = key
+	s.watchHealth[repo.ID] = true
+	s.watchMu.Unlock()
+	if err := s.Poller.WatchShared(s.watchCtx, repo.ID, repo.WorktreePath, repo.GitDir, repo.CommonGitDir, func(invalidation watcher.Invalidation) {
+		s.watchMu.Lock()
+		s.watchHealth[repo.ID] = invalidation.Reason != "poll_error"
+		s.watchMu.Unlock()
+		s.publishRepositoryInvalidation(repo, invalidation)
+	}); err != nil {
+		s.watchMu.Lock()
+		delete(s.watched, repo.ID)
+		s.watchHealth[repo.ID] = false
+		s.watchMu.Unlock()
+		s.Events.Publish("repository", repo.ID, map[string]any{"reason": "poll_error", "error": err.Error()})
+	}
+}
+
+func (s *Server) publishRepositoryInvalidation(source repository.Repository, invalidation watcher.Invalidation) {
+	payload := map[string]any{"reason": invalidation.Reason, "at": invalidation.At}
+	repositories, err := s.Store.ListRepositories(context.Background(), false)
+	if err != nil {
+		payload["error"] = err.Error()
+		s.Events.Publish("repository", source.ID, payload)
+		return
+	}
+	published := false
+	for _, summary := range repositories {
+		if summary.Repository.CommonGitDir != source.CommonGitDir {
+			continue
+		}
+		s.Events.Publish("repository", summary.Repository.ID, payload)
+		published = true
+	}
+	if !published {
+		s.Events.Publish("repository", source.ID, payload)
+	}
+}
+
+func (s *Server) boundedDiff(diff gitservice.Diff) gitservice.Diff {
+	limit := s.Config.MaximumDiffLines
+	if limit <= 0 {
+		return diff
+	}
+	remaining := limit
+	bounded := make([]gitservice.Hunk, 0, len(diff.Hunks))
+	for _, hunk := range diff.Hunks {
+		if remaining == 0 {
+			diff.Truncated = true
+			break
+		}
+		copy := hunk
+		if len(copy.Lines) > remaining {
+			copy.Lines = append([]gitservice.DiffLine(nil), copy.Lines[:remaining]...)
+			diff.Truncated = true
+			remaining = 0
+		} else {
+			copy.Lines = append([]gitservice.DiffLine(nil), copy.Lines...)
+			remaining -= len(copy.Lines)
+		}
+		bounded = append(bounded, copy)
+	}
+	diff.Hunks = bounded
+	return diff
+}
+
+func (s *Server) root(id string) (config.Root, bool) {
+	for _, root := range s.Config.RepositoryRoots {
+		if root.ID == id {
+			return root, true
+		}
+	}
+	return config.Root{}, false
+}
+
+func spaHandler(files fs.FS) http.Handler {
+	fileServer := http.FileServer(http.FS(files))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
+		if path == "." || path == "" {
+			path = "index.html"
+		}
+		if _, err := fs.Stat(files, path); err != nil {
+			r.URL.Path = "/index.html"
+		}
+		fileServer.ServeHTTP(w, r)
+	})
+}
+
+func decodeJSON(r *http.Request, destination any) error {
+	const maximumRequestBytes = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maximumRequestBytes+1))
+	if err != nil {
+		return fmt.Errorf("read JSON request: %w", err)
+	}
+	if len(raw) > maximumRequestBytes {
+		return errors.New("json request exceeds 1 MiB")
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		return fmt.Errorf("invalid JSON request: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("json request must contain exactly one value")
+		}
+		return fmt.Errorf("invalid trailing JSON request data: %w", err)
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeProblem(w http.ResponseWriter, status int, err error) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type": "about:blank", "status": status,
+		"title": http.StatusText(status), "detail": err.Error(),
+	})
+}
+
+func directoryAvailable(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("path is not a directory")
+	}
+	return nil
+}
+
+func errorString(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	return err.Error()
+}

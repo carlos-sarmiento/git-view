@@ -1,0 +1,170 @@
+import {
+  Check,
+  ChevronDown,
+  CircleAlert,
+  GitCommitHorizontal,
+  History,
+  Sparkles,
+} from "lucide-react";
+import { useState } from "react";
+import { useRunOperation } from "../../api/queries";
+import { ActionError, Pill, cx } from "../../design-system/primitives";
+
+export function CommitPanel({
+  repositoryId,
+  stagedCount,
+  publishedLikely = false,
+}: {
+  repositoryId: string;
+  stagedCount: number;
+  publishedLikely?: boolean;
+}) {
+  const [summary, setSummary] = useState("");
+  const [body, setBody] = useState("");
+  const [mode, setMode] = useState<"staged" | "all-tracked" | "amend">("staged");
+  const [acknowledgePublishedAmend, setAcknowledgePublishedAmend] = useState(false);
+  const operation = useRunOperation(repositoryId);
+  const canCommit =
+    summary.trim().length > 0 &&
+    (stagedCount > 0 || mode === "all-tracked" || mode === "amend") &&
+    (mode !== "amend" || !publishedLikely || acknowledgePublishedAmend);
+
+  const submit = () => {
+    if (!canCommit) return;
+    operation.mutate(
+      {
+        operation: "commits",
+        body: {
+          summary: summary.trim(),
+          body: body.trim(),
+          mode,
+          acknowledgePublishedAmend,
+        },
+      },
+      {
+        onSuccess: () => {
+          setSummary("");
+          setBody("");
+          setAcknowledgePublishedAmend(false);
+        },
+      },
+    );
+  };
+
+  return (
+    <section className="commit-panel" aria-label="Commit composer">
+      <header>
+        <span>
+          <GitCommitHorizontal size={15} />
+          <strong>Create commit</strong>
+        </span>
+        <button type="button" aria-label="Recent commit messages">
+          <History size={14} />
+        </button>
+      </header>
+      <div className="commit-panel__mode">
+        <button
+          type="button"
+          className={cx(mode === "staged" && "is-active")}
+          onClick={() => {
+            setMode("staged");
+            setAcknowledgePublishedAmend(false);
+          }}
+        >
+          <Check size={13} />
+          Staged <Pill>{stagedCount}</Pill>
+        </button>
+        <button
+          type="button"
+          className={cx(mode === "all-tracked" && "is-active")}
+          onClick={() => {
+            setMode("all-tracked");
+            setAcknowledgePublishedAmend(false);
+          }}
+        >
+          All tracked
+        </button>
+        <button
+          type="button"
+          className={cx(mode === "amend" && "is-active")}
+          onClick={() => {
+            setMode("amend");
+            setAcknowledgePublishedAmend(false);
+          }}
+        >
+          Amend
+        </button>
+      </div>
+      {mode === "amend" && (
+        <div className="amend-warning">
+          <CircleAlert size={14} />
+          <span>
+            <strong>
+              {publishedLikely ? "Latest commit appears published" : "Rewrites the latest commit"}
+            </strong>
+            <small>
+              {publishedLikely
+                ? "Amending will rewrite history already present on the upstream branch."
+                : "Confirm the commit has not been shared before amending."}
+            </small>
+          </span>
+        </div>
+      )}
+      {mode === "amend" && publishedLikely && (
+        <label className="amend-acknowledgement">
+          <input
+            type="checkbox"
+            checked={acknowledgePublishedAmend}
+            onChange={(event) => setAcknowledgePublishedAmend(event.target.checked)}
+          />
+          <span>I understand this rewrites a commit that appears published.</span>
+        </label>
+      )}
+      <ActionError error={operation.error} title="Commit could not be queued" />
+      <label className="commit-field">
+        <span>
+          Summary <small>{summary.length}/72</small>
+        </span>
+        <input
+          value={summary}
+          maxLength={120}
+          onChange={(event) => setSummary(event.target.value)}
+          placeholder="Describe the change in imperative mood"
+        />
+      </label>
+      <label className="commit-field commit-field--body">
+        <span>
+          Description <small>optional</small>
+        </span>
+        <textarea
+          value={body}
+          onChange={(event) => setBody(event.target.value)}
+          placeholder="Why was this change necessary?"
+        />
+      </label>
+      <div className="commit-panel__footer">
+        <span>
+          {mode === "staged"
+            ? `${stagedCount} staged file${stagedCount === 1 ? "" : "s"}`
+            : mode === "all-tracked"
+              ? "Stages tracked changes first"
+              : "Reuses the current index"}
+        </span>
+        <div className="split-commit">
+          <button type="button" disabled={!canCommit || operation.isPending} onClick={submit}>
+            {operation.isPending ? "Queueing…" : mode === "amend" ? "Amend commit" : "Commit"}
+          </button>
+          <button type="button" disabled={!canCommit} aria-label="Commit options">
+            <ChevronDown size={13} />
+          </button>
+        </div>
+      </div>
+      {!stagedCount && mode === "staged" && (
+        <p className="commit-hint">
+          <Sparkles size={13} />
+          Stage at least one file, or explicitly choose All tracked.
+        </p>
+      )}
+    </section>
+  );
+}

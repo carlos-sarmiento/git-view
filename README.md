@@ -1,0 +1,129 @@
+# GitViewer
+
+GitViewer is a self-hosted browser control surface for Git repositories on a
+remote machine. It discovers every repository beneath explicit filesystem
+roots, shows the working state that needs attention, and exposes ordinary Git
+workflows without becoming an IDE or remote shell.
+
+The service uses the installed `git` executable and runs as the same Unix user
+that owns the repositories. The production build is one Go binary with the
+React application embedded inside it.
+
+## Current P0 surface
+
+- Configured-root discovery, including hidden paths, nested repositories, and
+  linked worktrees.
+- Repository dashboard, search, aliases, pins, groups, scan reports, and SSE
+  invalidation.
+- Independent staged, unstaged, untracked, renamed, deleted, submodule, and
+  conflict state from porcelain v2.
+- Read-only tree, file, staged diff, unstaged diff, and commit history views.
+- Stage, unstage, tracked discard, confirmed untracked deletion, commit,
+  commit-all-tracked, and amend.
+- Fetch, pull, pull with rebase, push, publish, and two-phase sync.
+- Local and remote branch listing, branch creation, and checkout.
+- Merge, rebase, cherry-pick, and revert interruption detection with safe
+  continue and confirmed abort.
+- Persistent repository metadata and operation records, bounded Git output,
+  common-Git-directory mutation serialization, origin/host checks, and path
+  containment.
+
+The implementation contract is in [api/openapi.yaml](api/openapi.yaml). The P0
+acceptance gates are in
+[docs/parity-acceptance.md](docs/parity-acceptance.md), and the visual direction
+is in [docs/design-reference.md](docs/design-reference.md).
+
+## Requirements
+
+- Git 2.39 or newer.
+- Go 1.26.5 or newer.
+- Bun 1.2 or newer.
+- A writable state directory and one or more readable/writable repository
+  roots.
+- An authenticated reverse proxy for production access.
+
+GitViewer deliberately inherits the runtime user's `HOME`, Git configuration,
+SSH agent, credential helpers, signing configuration, hooks, filters, and LFS
+behavior. It never stores provider credentials.
+
+## Configuration
+
+Copy `config.example.yaml` to
+`~/.config/gitviewer/config.yaml` and replace every example value. Configuration
+is strict: unknown or missing fields fail startup, and every repository root and
+the database parent directory must already exist.
+
+The trusted proxy host list must include the `Host` value the service receives.
+Mutation requests also require an allowed `Origin` and
+`X-GitViewer-Request: mutation`.
+
+## Development
+
+Install frontend dependencies once:
+
+```bash
+cd web
+bun install --frozen-lockfile
+```
+
+Start the backend and Vite development server together:
+
+```bash
+make dev CONFIG="$HOME/.config/gitviewer/config.yaml"
+```
+
+Vite listens on `127.0.0.1:5173` and proxies `/api` to the example backend
+listener at `127.0.0.1:8080`.
+
+Run the main validation gate:
+
+```bash
+make check
+```
+
+## Production build
+
+```bash
+make build
+```
+
+The build order matters: Vite writes `web/dist`, then Go embeds those assets in
+`dist/gitviewer`. No frontend files are required beside the resulting binary.
+
+## User service deployment
+
+```bash
+install -Dm755 dist/gitviewer "$HOME/.local/bin/gitviewer"
+install -Dm644 packaging/systemd/gitviewer.service \
+  "$HOME/.config/systemd/user/gitviewer.service"
+systemctl --user daemon-reload
+systemctl --user enable --now gitviewer
+```
+
+Inspect startup and Git operation failures with:
+
+```bash
+journalctl --user -u gitviewer -f
+```
+
+If the service must start before interactive login, enabling lingering is a
+deployment-host decision. The reusable unit intentionally does not name a user,
+UID, GID, home directory, fixed repository root, or fixed writable path.
+
+## Reverse proxy
+
+Proxy an authenticated HTTPS origin to the configured loopback listener.
+Preserve `Host` and forward normal proxy headers. Do not add permissive CORS or
+expose the listener directly to an untrusted network; GitViewer intentionally
+does not implement application accounts or login.
+
+A minimal Caddy example is provided at
+`packaging/reverse-proxy/Caddyfile.example`. Replace its placeholder basic-auth
+block with the deployment host's established authentication policy.
+
+## Trust boundary
+
+Configured repositories are trusted code. Git hooks, filters, signing helpers,
+credential helpers, and repository-local tooling may execute as the service
+user during Git operations. Browser clients cannot provide a working directory,
+shell command, raw Git flag list, or path outside a configured repository.

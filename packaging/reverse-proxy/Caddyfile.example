@@ -1,0 +1,19 @@
+gitviewer.example.internal {
+    encode zstd gzip
+
+    # Authentication belongs at the reverse proxy. Replace this example with
+    # the host's established forward-auth or identity-provider integration.
+    basic_auth {
+        replace-me REPLACE_WITH_A_CADDY_HASH
+    }
+
+    reverse_proxy 127.0.0.1:8080 {
+        header_up Host {host}
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-For {remote_host}
+    }
+
+    header {
+        -Server
+    }
+}

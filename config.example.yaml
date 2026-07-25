@@ -1,0 +1,26 @@
+listen_address: "127.0.0.1:8080"
+database_path: "/home/replace-me/.local/state/gitviewer/gitviewer.db"
+
+repository_roots:
+  - id: "projects"
+    name: "Projects"
+    path: "/home/replace-me/projects"
+
+exclusions: []
+
+full_scan_interval: "15m"
+dashboard_status_refresh_interval: "30s"
+active_repository_refresh_debounce: "250ms"
+git_operation_timeout: "5m"
+maximum_diff_bytes: 4194304
+maximum_diff_lines: 50000
+maximum_file_view_bytes: 2097152
+operation_log_retention: "720h"
+
+trusted_proxy:
+  hosts:
+    - "gitviewer.example.internal"
+    - "127.0.0.1:8080"
+    - "localhost:8080"
+  origins:
+    - "https://gitviewer.example.internal"

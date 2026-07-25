@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+project_dir="$(cd -- "${script_dir}/.." && pwd)"
+binary="${1:-${project_dir}/dist/gitviewer}"
+unit="${project_dir}/packaging/systemd/gitviewer.service"
+
+if [[ ! -x "${binary}" ]]; then
+  echo "GitViewer binary is missing or not executable: ${binary}" >&2
+  exit 1
+fi
+if grep -Eq '^(User|Group)=' "${unit}"; then
+  echo "User unit must not set User= or Group=" >&2
+  exit 1
+fi
+grep -Fq 'WorkingDirectory=%h/.local/state/gitviewer' "${unit}"
+grep -Fq 'ExecStart=%h/.local/bin/gitviewer --config %h/.config/gitviewer/config.yaml' "${unit}"
+grep -Fq 'Restart=on-failure' "${unit}"
+grep -Fq 'NoNewPrivileges=true' "${unit}"
+grep -Fq 'PrivateTmp=true' "${unit}"
+grep -Fq 'WantedBy=default.target' "${unit}"
+
+if ! command -v systemd-analyze >/dev/null 2>&1; then
+  echo "systemd-analyze is required for unit verification" >&2
+  exit 1
+fi
+
+target="${HOME}/.local/bin/gitviewer"
+state_dir="${HOME}/.local/state/gitviewer"
+backup=""
+created_state=false
+if [[ -e "${target}" ]]; then
+  backup="$(mktemp)"
+  cp -a -- "${target}" "${backup}"
+fi
+if [[ ! -d "${state_dir}" ]]; then
+  created_state=true
+fi
+cleanup() {
+  if [[ -n "${backup}" ]]; then
+    install -m 0755 "${backup}" "${target}"
+    rm -f -- "${backup}"
+  else
+    rm -f -- "${target}"
+  fi
+  if [[ "${created_state}" == true ]]; then
+    rmdir -- "${state_dir}" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+install -d "$(dirname -- "${target}")" "${state_dir}"
+install -m 0755 "${binary}" "${target}"
+systemd-analyze --user verify "${unit}"
+
+printf 'Verified %s\n' "${unit}"
