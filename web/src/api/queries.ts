@@ -5,9 +5,16 @@ import { api } from "./client";
 import type {
   DiscardPreview,
   Exclusion,
+  RepositoryDetail,
   RepositoryMetadataPatch,
+  RepositoryStatus,
   RepositorySummary,
 } from "./types";
+import {
+  changeCountsFromFiles,
+  optimisticallyApplyChangeOperation,
+  withOptimisticCounts,
+} from "./optimisticChanges";
 
 export const queryKeys = {
   publicConfig: ["public-config"] as const,
@@ -158,12 +165,80 @@ function invalidateRepository(queryClient: QueryClient, repositoryId: string) {
   }
 }
 
+interface RunOperationVariables {
+  operation: string;
+  body?: unknown;
+}
+
+interface OptimisticChangeContext {
+  status?: RepositoryStatus;
+  repository?: RepositoryDetail;
+  repositories?: RepositorySummary[];
+  applied: boolean;
+}
+
+function isChangeOperation(operation: string) {
+  return operation === "stage" || operation === "unstage";
+}
+
 export function useRunOperation(repositoryId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ operation, body }: { operation: string; body?: unknown }) =>
+    mutationFn: ({ operation, body }: RunOperationVariables) =>
       api.run(repositoryId, operation, body),
-    onSuccess: () => invalidateRepository(queryClient, repositoryId),
+    onMutate: async ({ operation, body }): Promise<OptimisticChangeContext> => {
+      if (!isChangeOperation(operation)) return { applied: false };
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: queryKeys.status(repositoryId) }),
+        queryClient.cancelQueries({ queryKey: queryKeys.repository(repositoryId) }),
+        queryClient.cancelQueries({ queryKey: queryKeys.repositories }),
+      ]);
+
+      const status = queryClient.getQueryData<RepositoryStatus>(queryKeys.status(repositoryId));
+      const repository = queryClient.getQueryData<RepositoryDetail>(
+        queryKeys.repository(repositoryId),
+      );
+      const repositories = queryClient.getQueryData<RepositorySummary[]>(queryKeys.repositories);
+      const optimisticStatus = optimisticallyApplyChangeOperation(status, operation, body);
+      if (!optimisticStatus || optimisticStatus === status) {
+        return { status, repository, repositories, applied: false };
+      }
+
+      const counts = changeCountsFromFiles(optimisticStatus.files);
+      queryClient.setQueryData(queryKeys.status(repositoryId), optimisticStatus);
+      if (repository) {
+        queryClient.setQueryData(
+          queryKeys.repository(repositoryId),
+          withOptimisticCounts(repository, counts),
+        );
+      }
+      if (repositories) {
+        queryClient.setQueryData(
+          queryKeys.repositories,
+          repositories.map((item) =>
+            item.id === repositoryId ? withOptimisticCounts(item, counts) : item,
+          ),
+        );
+      }
+      return { status, repository, repositories, applied: true };
+    },
+    onError: (_error, _variables, context) => {
+      if (!context?.applied) return;
+      queryClient.setQueryData(queryKeys.status(repositoryId), context.status);
+      queryClient.setQueryData(queryKeys.repository(repositoryId), context.repository);
+      queryClient.setQueryData(queryKeys.repositories, context.repositories);
+    },
+    onSuccess: (_result, { operation }) => {
+      if (!isChangeOperation(operation)) {
+        invalidateRepository(queryClient, repositoryId);
+        return;
+      }
+      // Stage and unstage endpoints acknowledge a queued operation, not its completion.
+      // Keep the optimistic working-copy state until the terminal operation event
+      // invalidates it; refetching here would race the worker and restore stale data.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.operationState(repositoryId) });
+    },
   });
 }
 
@@ -255,22 +330,35 @@ export function useRealtimeInvalidation() {
   useEffect(() => {
     if (import.meta.env.VITE_API_MODE === "mock") return;
     const source = new EventSource("/api/v1/events");
-    const repositoryIdFromEvent = (event: Event) => {
+    const payloadFromEvent = (event: Event) => {
       try {
-        const payload = JSON.parse((event as MessageEvent).data) as { repositoryId?: string };
-        return payload.repositoryId ?? null;
+        return JSON.parse((event as MessageEvent).data) as {
+          repositoryId?: string;
+          payload?: {
+            type?: string;
+            operation?: { kind?: string; state?: string };
+          };
+        };
       } catch {
         return null;
       }
     };
     source.addEventListener("repository", (event) => {
-      const repositoryId = repositoryIdFromEvent(event);
+      const repositoryId = payloadFromEvent(event)?.repositoryId;
       if (repositoryId) invalidateRepository(queryClient, repositoryId);
       else void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
     });
     source.addEventListener("operation", (event) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
-      const repositoryId = repositoryIdFromEvent(event);
+      const payload = payloadFromEvent(event);
+      const repositoryId = payload?.repositoryId;
+      const operation = payload?.payload?.operation;
+      const isOptimisticChangeInFlight =
+        Boolean(operation && isChangeOperation(operation.kind ?? "")) &&
+        (operation?.state === "queued" || operation?.state === "running");
+      // A queued/running stage operation still describes the pre-operation status.
+      // The terminal event is the authoritative point to reconcile or roll back.
+      if (isOptimisticChangeInFlight) return;
       if (repositoryId) invalidateRepository(queryClient, repositoryId);
     });
     source.addEventListener("scan", () => {
