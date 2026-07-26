@@ -7,10 +7,16 @@ interface ErrorToast {
   title: string;
   message: string;
   diagnostic: string;
+  action?: ToastAction;
+}
+
+interface ToastAction {
+  label: string;
+  onClick: () => void;
 }
 
 interface ToastContextValue {
-  showError: (title: string, error: Error) => void;
+  showError: (title: string, error: Error, action?: ToastAction) => void;
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
@@ -36,11 +42,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const dismiss = useCallback((id: number) => {
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
-  const showError = useCallback((title: string, error: Error) => {
+  const showError = useCallback((title: string, error: Error, action?: ToastAction) => {
     const id = ++nextId.current;
     setToasts((current) => [
       ...current.slice(-3),
-      { id, title, message: error.message, diagnostic: diagnosticFor(error) },
+      { id, title, message: error.message, diagnostic: diagnosticFor(error), action },
     ]);
   }, []);
   const value = useMemo(() => ({ showError }), [showError]);
@@ -67,6 +73,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                   {copiedId === toast.id ? <Check size={13} /> : <Clipboard size={13} />}
                   {copiedId === toast.id ? "Copied" : "Copy full error"}
                 </button>
+                {toast.action && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toast.action?.onClick();
+                      dismiss(toast.id);
+                    }}
+                  >
+                    {toast.action.label}
+                  </button>
+                )}
                 <button type="button" onClick={() => dismiss(toast.id)}>
                   Dismiss
                 </button>

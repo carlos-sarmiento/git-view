@@ -12,6 +12,17 @@ function RaiseError() {
   return null;
 }
 
+function RaiseActionError({ onAction }: { onAction: () => void }) {
+  const { showError } = useToasts();
+  useEffect(() => {
+    showError("Pull failed", new Error("remote unavailable"), {
+      label: "Open operations",
+      onClick: onAction,
+    });
+  }, [onAction, showError]);
+  return null;
+}
+
 describe("ToastProvider", () => {
   it("renders a clear error notification and copies the full diagnostic", async () => {
     const user = userEvent.setup();
@@ -26,5 +37,19 @@ describe("ToastProvider", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("remote unavailable");
     await user.click(screen.getByRole("button", { name: "Copy full error" }));
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Error: remote unavailable"));
+  });
+
+  it("runs an optional action and dismisses the notification", async () => {
+    const user = userEvent.setup();
+    const onAction = vi.fn();
+    render(
+      <ToastProvider>
+        <RaiseActionError onAction={onAction} />
+      </ToastProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Open operations" }));
+    expect(onAction).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

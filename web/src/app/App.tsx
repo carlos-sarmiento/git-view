@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useRealtimeInvalidation } from "../api/queries";
 import { OperationDrawer } from "../features/operations/OperationDrawer";
+import { OperationFailureToasts } from "../features/operations/OperationFailureToasts";
 import { Dashboard } from "../features/repositories/Dashboard";
 import { RepositoryRail } from "../features/repositories/RepositoryRail";
 import { RepositoryWorkspace } from "../features/repositories/RepositoryWorkspace";
@@ -38,6 +39,7 @@ export function App() {
 
   return (
     <ToastProvider>
+      <OperationFailureToasts />
       <UIPreferenceSync />
       <div className="app-shell">
         <RepositoryRail />
