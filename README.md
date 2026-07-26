@@ -50,14 +50,8 @@ behavior. It never stores provider credentials.
 
 ## Homebrew installation
 
-The Homebrew formula supports Linux x86_64 and installs the fully built release
-executable with the React frontend embedded. The release is hosted in a private
-Git repository, so set a token with repository read access before installing
-or upgrading:
-
-```bash
-export HOMEBREW_GITVIEWER_TOKEN=replace-me
-```
+The Homebrew formula supports Linux x86_64 and installs the fully built public
+release executable with the React frontend embedded.
 
 Add and trust the project tap, then install GitViewer:
 
