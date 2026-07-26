@@ -1368,9 +1368,10 @@ kbd {
 }
 .split-action {
   display: inline-grid;
+  width: 98px;
   height: 30px;
-  flex: 0 0 auto;
-  grid-template-columns: max-content 26px;
+  flex: 0 0 98px;
+  grid-template-columns: 70px 26px;
   align-items: stretch;
   color: var(--text-2);
   background: transparent;
@@ -1394,7 +1395,7 @@ kbd {
   border: 0;
 }
 .split-action__primary {
-  width: auto;
+  width: 100%;
   gap: 5px;
   padding: 0 8px;
   border-radius: 3px 0 0 3px;
@@ -3575,6 +3576,14 @@ kbd {
   .repository-actions > button span,
   .split-action > button span {
     display: none;
+  }
+  .split-action {
+    width: 58px;
+    flex-basis: 58px;
+    grid-template-columns: 30px 26px;
+  }
+  .split-action__primary {
+    padding: 0;
   }
   .repository-board__header,
   .repository-row {
