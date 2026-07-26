@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { ChevronLeft, GitCommitHorizontal } from "lucide-react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import {
   useConfirmDiscard,
@@ -58,11 +57,12 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
       <PanelGroup
         ref={panelLayout.groupRef}
         direction="horizontal"
-        onLayout={commitPanelCollapsed ? undefined : panelLayout.onLayout}
+        onLayout={panelLayout.onLayout}
         className="workspace-panels"
       >
         <Panel
-          defaultSize={commitPanelCollapsed ? 30 : panelLayout.layout[0]}
+          className="changes-list-pane"
+          defaultSize={panelLayout.layout[0]}
           minSize={18}
           maxSize={38}
         >
@@ -80,37 +80,25 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
           />
         </Panel>
         <PanelResizeHandle className="resize-handle" />
-        <Panel defaultSize={commitPanelCollapsed ? 70 : panelLayout.layout[1]} minSize={34}>
-          <div className="changes-diff-panel">
-            <DiffViewer repositoryId={repositoryId} />
-            {commitPanelCollapsed && (
-              <button
-                type="button"
-                className="commit-panel-reopen"
-                title="Open create commit panel"
-                onClick={() => setCommitPanel(false)}
-              >
-                <ChevronLeft size={14} />
-                <GitCommitHorizontal size={14} />
-                <span>Create commit</span>
-                <strong>{stagedCount}</strong>
-              </button>
-            )}
-          </div>
+        <Panel className="changes-diff-pane" defaultSize={panelLayout.layout[1]} minSize={34}>
+          <DiffViewer repositoryId={repositoryId} />
         </Panel>
-        {!commitPanelCollapsed && (
-          <>
-            <PanelResizeHandle className="resize-handle" />
-            <Panel defaultSize={panelLayout.layout[2]} minSize={20} maxSize={36}>
-              <CommitPanel
-                repositoryId={repositoryId}
-                stagedCount={stagedCount}
-                publishedLikely={publishedLikely}
-                onCollapse={() => setCommitPanel(true)}
-              />
-            </Panel>
-          </>
-        )}
+        <PanelResizeHandle className="resize-handle" />
+        <Panel
+          className="changes-commit-pane"
+          defaultSize={panelLayout.layout[2]}
+          minSize={20}
+          maxSize={36}
+        >
+          <CommitPanel
+            repositoryId={repositoryId}
+            stagedCount={stagedCount}
+            publishedLikely={publishedLikely}
+            collapsed={commitPanelCollapsed}
+            onCollapse={() => setCommitPanel(true)}
+            onExpand={() => setCommitPanel(false)}
+          />
+        </Panel>
       </PanelGroup>
       <DialogFrame
         open={Boolean(discardPreview)}

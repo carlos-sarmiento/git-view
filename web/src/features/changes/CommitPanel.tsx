@@ -1,5 +1,6 @@
 import {
   Check,
+  ChevronLeft,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -15,12 +16,16 @@ export function CommitPanel({
   repositoryId,
   stagedCount,
   publishedLikely = false,
+  collapsed = false,
   onCollapse,
+  onExpand,
 }: {
   repositoryId: string;
   stagedCount: number;
   publishedLikely?: boolean;
+  collapsed?: boolean;
   onCollapse?: () => void;
+  onExpand?: () => void;
 }) {
   const [summary, setSummary] = useState("");
   const [body, setBody] = useState("");
@@ -53,6 +58,31 @@ export function CommitPanel({
       },
     );
   };
+
+  if (collapsed) {
+    const stagedLabel = `${stagedCount} staged file${stagedCount === 1 ? "" : "s"}`;
+    return (
+      <section className="commit-panel-rail" aria-label="Collapsed commit composer">
+        <button
+          type="button"
+          aria-label={`Expand create commit panel, ${stagedLabel}`}
+          aria-expanded="false"
+          title="Expand create commit panel"
+          onClick={onExpand}
+        >
+          <span className="commit-panel-rail__icon" aria-hidden="true">
+            <ChevronLeft size={13} />
+            <GitCommitHorizontal size={16} />
+          </span>
+          <strong>Create commit</strong>
+          <span className="commit-panel-rail__count" aria-hidden="true">
+            {stagedCount}
+          </span>
+          <small aria-hidden="true">staged</small>
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section className="commit-panel" aria-label="Commit composer">

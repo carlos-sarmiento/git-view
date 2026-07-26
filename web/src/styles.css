@@ -1769,39 +1769,68 @@ kbd {
   margin-bottom: 5px;
   color: var(--success);
 }
-.changes-diff-panel {
-  position: relative;
-  height: 100%;
-}
-.commit-panel-reopen {
-  position: absolute;
-  z-index: 12;
-  top: 8px;
-  right: 10px;
+.commit-panel-rail {
   display: flex;
-  min-height: 32px;
+  height: 100%;
+  min-height: 0;
+  align-items: stretch;
+  background:
+    linear-gradient(90deg, var(--surface-1) 0 56px, transparent 56px),
+    repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--line) 18%, transparent) 0 1px,
+      transparent 1px 12px
+    ),
+    var(--surface-0);
+}
+.commit-panel-rail > button {
+  display: flex;
+  width: 56px;
+  flex: 0 0 56px;
+  flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 0 9px;
-  color: var(--accent-strong);
-  background: var(--accent-muted);
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
-  border-radius: 4px;
-  box-shadow: 0 5px 18px rgb(0 0 0 / 0.2);
+  gap: 9px;
+  padding: 11px 7px 13px;
+  color: var(--text-2);
+  background: var(--surface-1);
+  border-right: 1px solid var(--line);
 }
-.commit-panel-reopen:hover {
+.commit-panel-rail > button:hover,
+.commit-panel-rail > button:focus-visible {
   color: var(--text-1);
-  border-color: var(--accent);
+  background: var(--surface-selected);
+  outline: 0;
+  box-shadow: inset -2px 0 var(--accent);
 }
-.commit-panel-reopen strong {
+.commit-panel-rail__icon {
   display: grid;
-  min-width: 18px;
-  height: 18px;
+  grid-template-columns: repeat(2, auto);
+  align-items: center;
+  color: var(--accent);
+}
+.commit-panel-rail > button > strong {
+  writing-mode: vertical-rl;
+  color: inherit;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.commit-panel-rail__count {
+  display: grid;
+  width: 24px;
+  height: 24px;
   place-items: center;
   color: var(--surface-0);
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 700;
   background: var(--accent);
-  border-radius: 9px;
+  border-radius: 12px;
+}
+.commit-panel-rail > button > small {
+  color: var(--text-3);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 .changes-clean strong {
   color: var(--text-1);
