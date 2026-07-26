@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
@@ -65,7 +65,15 @@ describe("RepositoryHeader publication", () => {
     expect(screen.getByTitle(repository.filesystemPath ?? repository.path)).toHaveTextContent(
       repository.filesystemPath ?? repository.path,
     );
-    await user.click(screen.getByRole("button", { name: "Copy repository filesystem path" }));
+    const pathActions = screen.getByRole("group", { name: "Repository path actions" });
+    const copyPath = within(pathActions).getByRole("button", {
+      name: "Copy repository filesystem path",
+    });
+    expect(within(pathActions).getByRole("button", { name: "Pin repository" })).toBeInTheDocument();
+    expect(
+      within(pathActions).getByRole("button", { name: "Edit repository alias and group" }),
+    ).toBeInTheDocument();
+    await user.click(copyPath);
     expect(writeText).toHaveBeenCalledWith(repository.filesystemPath);
   });
 

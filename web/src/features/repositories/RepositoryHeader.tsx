@@ -130,36 +130,45 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           </span>
           <div className="repository-header__name">
             <strong>{repository.alias ?? repository.name}</strong>
-            <span className="repository-header__path">
-              <span>Filesystem</span>
+            <div className="repository-header__path">
+              <span className="repository-header__path-label">Filesystem</span>
               <code title={filesystemPath}>{filesystemPath}</code>
-              <button
-                type="button"
-                aria-label="Copy repository filesystem path"
-                title="Copy repository filesystem path"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(filesystemPath);
-                  setPathCopied(true);
-                  window.setTimeout(() => setPathCopied(false), 1800);
-                }}
+              <span
+                className="repository-header__path-actions"
+                role="group"
+                aria-label="Repository path actions"
               >
-                {pathCopied ? <Check size={12} /> : <Clipboard size={12} />}
-                <span>{pathCopied ? "Copied" : "Copy"}</span>
-              </button>
-            </span>
+                <button
+                  type="button"
+                  className="repository-header__copy-path"
+                  aria-label="Copy repository filesystem path"
+                  title="Copy repository filesystem path"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(filesystemPath);
+                    setPathCopied(true);
+                    window.setTimeout(() => setPathCopied(false), 1800);
+                  }}
+                >
+                  {pathCopied ? <Check size={12} /> : <Clipboard size={12} />}
+                  <span>{pathCopied ? "Copied" : "Copy"}</span>
+                </button>
+                <IconButton
+                  className="repository-header__path-action"
+                  icon={repository.pinned ? PinOff : Pin}
+                  label={repository.pinned ? "Unpin repository" : "Pin repository"}
+                  active={repository.pinned}
+                  onClick={() => updateMetadata.mutate({ pinned: !repository.pinned })}
+                />
+                <IconButton
+                  className="repository-header__path-action"
+                  icon={Settings2}
+                  label="Edit repository alias and group"
+                  onClick={openMetadataDialog}
+                />
+              </span>
+            </div>
           </div>
           {repository.worktreeLabel && <Pill tone="info">{repository.worktreeLabel}</Pill>}
-          <IconButton
-            icon={repository.pinned ? PinOff : Pin}
-            label={repository.pinned ? "Unpin repository" : "Pin repository"}
-            active={repository.pinned}
-            onClick={() => updateMetadata.mutate({ pinned: !repository.pinned })}
-          />
-          <IconButton
-            icon={Settings2}
-            label="Edit repository alias and group"
-            onClick={openMetadataDialog}
-          />
         </div>
 
         <div className="repository-header__branch">
