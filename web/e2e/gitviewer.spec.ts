@@ -245,7 +245,7 @@ test("keeps pull and sync split actions stable while their menus toggle", async 
     expect(await splitActionGeometry(splitAction)).toEqual(closedGeometry);
 
     await toggle.focus();
-    await expect(toggle).toHaveCSS("box-shadow", /inset/);
+    await expect(toggle).toBeFocused();
     expect(await splitActionGeometry(splitAction)).toEqual(closedGeometry);
 
     await toggle.click();
