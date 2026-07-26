@@ -1824,12 +1824,34 @@ kbd {
   background: var(--surface-1);
   border-right: 1px solid var(--line);
 }
+.changes-commit-pane.is-commit-panel-collapsed {
+  flex: 0 0 56px !important;
+  min-width: 56px;
+  max-width: 56px;
+}
+.changes-list-pane.is-commit-panel-collapsed {
+  flex: 0 0 var(--collapsed-list-size) !important;
+}
+.changes-diff-pane.is-commit-panel-collapsed {
+  flex: 1 1 0 !important;
+}
+.resize-handle.is-commit-panel-collapsed {
+  display: none;
+}
+.changes-commit-pane.is-commit-panel-collapsed .commit-panel-rail > button {
+  border-right: 0;
+  border-left: 1px solid var(--line);
+}
 .commit-panel-rail > button:hover,
 .commit-panel-rail > button:focus-visible {
   color: var(--text-1);
   background: var(--surface-selected);
   outline: 0;
   box-shadow: inset -2px 0 var(--accent);
+}
+.changes-commit-pane.is-commit-panel-collapsed .commit-panel-rail > button:hover,
+.changes-commit-pane.is-commit-panel-collapsed .commit-panel-rail > button:focus-visible {
+  box-shadow: inset 2px 0 var(--accent);
 }
 .commit-panel-rail__icon {
   display: grid;

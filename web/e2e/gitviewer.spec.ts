@@ -255,6 +255,37 @@ test("keeps pull and sync split actions stable while their menus toggle", async 
   }
 });
 
+test("collapses the commit composer into a right rail and expands the diff", async ({ page }) => {
+  await openAlpha(page);
+
+  const diffPane = page.locator(".changes-diff-pane");
+  const commitPane = page.locator(".changes-commit-pane");
+  const beforeDiff = await diffPane.boundingBox();
+  const beforeCommit = await commitPane.boundingBox();
+  if (!beforeDiff || !beforeCommit) throw new Error("Changes workspace panes are unavailable");
+
+  await page.getByRole("button", { name: "Collapse create commit panel" }).click();
+  await expect(page.getByRole("button", { name: /Expand create commit panel/ })).toBeVisible();
+
+  const collapsedDiff = await diffPane.boundingBox();
+  const collapsedCommit = await commitPane.boundingBox();
+  if (!collapsedDiff || !collapsedCommit) throw new Error("Collapsed panes are unavailable");
+
+  expect(collapsedCommit.width).toBeCloseTo(56, 0);
+  expect(collapsedCommit.x + collapsedCommit.width).toBeCloseTo(page.viewportSize()!.width, 0);
+  expect(Math.abs(collapsedDiff.x - beforeDiff.x)).toBeLessThanOrEqual(2);
+  expect(collapsedDiff.width).toBeGreaterThan(beforeDiff.width + beforeCommit.width - 64);
+
+  await page.getByRole("button", { name: /Expand create commit panel/ }).click();
+  await expect(page.getByLabel("Commit composer")).toBeVisible();
+
+  const expandedDiff = await diffPane.boundingBox();
+  const expandedCommit = await commitPane.boundingBox();
+  if (!expandedDiff || !expandedCommit) throw new Error("Expanded panes are unavailable");
+  expect(expandedDiff.width).toBeCloseTo(beforeDiff.width, 0);
+  expect(expandedCommit.width).toBeCloseTo(beforeCommit.width, 0);
+});
+
 test("shows distinct staged and unstaged baselines for one mixed file", async ({ page }) => {
   await openAlpha(page);
 

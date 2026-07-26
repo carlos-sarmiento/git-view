@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import {
   useConfirmDiscard,
@@ -9,7 +9,7 @@ import {
 } from "../../api/queries";
 import type { DiscardPreview } from "../../api/types";
 import { useSyncedPanelLayout } from "../../app/panelLayouts";
-import { DialogFrame } from "../../design-system/primitives";
+import { DialogFrame, cx } from "../../design-system/primitives";
 import { ChangeList } from "./ChangeList";
 import { CommitPanel } from "./CommitPanel";
 import { DiffViewer } from "./DiffViewer";
@@ -61,10 +61,15 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
         className="workspace-panels"
       >
         <Panel
-          className="changes-list-pane"
+          className={cx("changes-list-pane", commitPanelCollapsed && "is-commit-panel-collapsed")}
           defaultSize={panelLayout.layout[0]}
           minSize={18}
           maxSize={38}
+          style={
+            {
+              "--collapsed-list-size": `${panelLayout.layout[0]}%`,
+            } as CSSProperties
+          }
         >
           <ChangeList
             files={files}
@@ -80,12 +85,18 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
           />
         </Panel>
         <PanelResizeHandle className="resize-handle" />
-        <Panel className="changes-diff-pane" defaultSize={panelLayout.layout[1]} minSize={34}>
+        <Panel
+          className={cx("changes-diff-pane", commitPanelCollapsed && "is-commit-panel-collapsed")}
+          defaultSize={panelLayout.layout[1]}
+          minSize={34}
+        >
           <DiffViewer repositoryId={repositoryId} />
         </Panel>
-        <PanelResizeHandle className="resize-handle" />
+        <PanelResizeHandle
+          className={cx("resize-handle", commitPanelCollapsed && "is-commit-panel-collapsed")}
+        />
         <Panel
-          className="changes-commit-pane"
+          className={cx("changes-commit-pane", commitPanelCollapsed && "is-commit-panel-collapsed")}
           defaultSize={panelLayout.layout[2]}
           minSize={20}
           maxSize={36}

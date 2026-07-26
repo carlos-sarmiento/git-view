@@ -25,7 +25,7 @@ beforeEach(() => {
 });
 
 describe("ChangesWorkspace commit panel", () => {
-  it("keeps the three-pane layout and diff toolbar in place while collapsed", async () => {
+  it("shrinks the commit pane to a right rail and gives its space to the diff", async () => {
     const user = userEvent.setup();
     const { container } = renderWithClient(<ChangesWorkspace repositoryId="gitviewer" />);
 
@@ -49,8 +49,12 @@ describe("ChangesWorkspace commit panel", () => {
     expect(container.querySelector(".changes-commit-pane")).toBe(commitPane);
     expect(container.querySelectorAll(".resize-handle")).toHaveLength(2);
     expect(listPane).toHaveAttribute("style", listLayout ?? "");
-    expect(diffPane).toHaveAttribute("style", diffLayout ?? "");
     expect(commitPane).toHaveAttribute("style", commitLayout ?? "");
+    expect(diffPane).toHaveClass("is-commit-panel-collapsed");
+    expect(commitPane).toHaveClass("is-commit-panel-collapsed");
+    expect(container.querySelectorAll(".resize-handle")[1]).toHaveClass(
+      "is-commit-panel-collapsed",
+    );
     expect(screen.getByRole("button", { name: "Enable line wrapping" })).toBe(lineWrappingButton);
 
     await user.click(
@@ -60,6 +64,9 @@ describe("ChangesWorkspace commit panel", () => {
     );
     expect(screen.getByLabelText("Commit composer")).toBeInTheDocument();
     expect(container.querySelector(".changes-diff-pane")).toBe(diffPane);
+    expect(diffPane).toHaveAttribute("style", diffLayout ?? "");
+    expect(diffPane).not.toHaveClass("is-commit-panel-collapsed");
+    expect(commitPane).not.toHaveClass("is-commit-panel-collapsed");
     expect(screen.getByRole("button", { name: "Enable line wrapping" })).toBe(lineWrappingButton);
   });
 });
