@@ -11,6 +11,7 @@ afterEach(() => vi.restoreAllMocks());
 const repository: RepositoryDetail = {
   id: "new-repository",
   name: "new-repository",
+  alias: "",
   path: "/srv/projects/new-repository",
   filesystemPath: "/srv/projects/new-repository",
   rootName: "Projects",
@@ -61,6 +62,7 @@ describe("RepositoryHeader publication", () => {
     const writeText = vi.spyOn(navigator.clipboard, "writeText");
     renderWithClient(<RepositoryHeader repositoryId="new-repository" />);
 
+    expect(await screen.findByText(repository.name, { exact: true })).toBeInTheDocument();
     expect(await screen.findByText("Filesystem")).toBeInTheDocument();
     expect(screen.getByTitle(repository.filesystemPath ?? repository.path)).toHaveTextContent(
       repository.filesystemPath ?? repository.path,

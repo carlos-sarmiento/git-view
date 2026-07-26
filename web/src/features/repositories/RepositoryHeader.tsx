@@ -28,6 +28,7 @@ import {
   useUpdateRepositoryMetadata,
 } from "../../api/queries";
 import { useUIStore } from "../../app/store";
+import { repositoryDisplayName } from "../../app/format";
 import { ActionError, DialogFrame, IconButton, Pill, cx } from "../../design-system/primitives";
 
 export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
@@ -129,7 +130,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             <GitFork size={16} aria-hidden="true" />
           </span>
           <div className="repository-header__name">
-            <strong>{repository.alias ?? repository.name}</strong>
+            <strong>{repositoryDisplayName(repository)}</strong>
             <div className="repository-header__path">
               <span className="repository-header__path-label">Filesystem</span>
               <code title={filesystemPath}>{filesystemPath}</code>
