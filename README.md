@@ -85,6 +85,35 @@ Use `systemctl --user restart gitviewer` after configuration changes and
 `systemctl --user stop gitviewer` to stop it. Homebrew is used only to install
 and upgrade the binary; GitViewer does not define or use a Homebrew service.
 
+## Container image
+
+Pull the Linux x86_64 testing image from the container registry, or build it
+locally:
+
+```bash
+docker pull registry.example.invalid/gitviewer:latest
+make container-build
+make container-smoke
+```
+
+The image contains Git, Git LFS, SSH client support, and the embedded frontend.
+It runs as UID/GID `10001` and requires a configuration mount. Copy the Docker
+example and make each mounted repository readable, writable, and searchable by
+that identity:
+
+```bash
+cp config.docker.example.yaml config.docker.yaml
+docker run --rm --network host \
+  --mount type=bind,src="$PWD/config.docker.yaml",dst=/config/conf.yaml,readonly \
+  --mount type=bind,src="$HOME/projects",dst=/repos \
+  --mount type=volume,src=gitviewer-data,dst=/data \
+  registry.example.invalid/gitviewer:latest
+```
+
+GitViewer intentionally accepts only loopback listeners, so the testing command
+uses Linux host networking. The container stays fail-fast: it does not run
+`gitviewer setup`, create configuration implicitly, or install a service.
+
 ## Configuration
 
 Run `gitviewer setup` to create `~/.config/gitviewer/conf.yaml`, or copy

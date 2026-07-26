@@ -7,7 +7,7 @@ DIST_DIR ?= dist
 VERSION := $(shell tr -d '[:space:]' < VERSION)
 GO_LDFLAGS ?= -s -w -buildid=
 
-.PHONY: dev web-install version-check format lint test check build e2e package
+.PHONY: dev web-install version-check format lint test check build e2e package container-build container-smoke
 
 dev:
 	CONFIG="$(CONFIG)" GO="$(GO)" BUN="$(BUN)" ./scripts/dev.sh
@@ -44,3 +44,9 @@ e2e: build
 
 package: build
 	./scripts/package-release.sh $(DIST_DIR)/gitviewer $(DIST_DIR)
+
+container-build:
+	docker build --build-arg VERSION=$(VERSION) -t gitviewer:dev .
+
+container-smoke: container-build
+	bash scripts/smoke-container.sh gitviewer:dev $(VERSION)

@@ -1,0 +1,10 @@
+.git
+.tmp
+.tools
+dist
+test-results
+web/dist
+web/node_modules
+web/test-results
+*.log
+coverage.out
