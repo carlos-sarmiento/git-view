@@ -1,23 +1,184 @@
 import {
   AlertTriangle,
   Archive,
+  Check,
   ChevronLeft,
   ChevronRight,
   CircleDot,
   GitBranch,
   Home,
+  MoreHorizontal,
   Moon,
   Pin,
   Search,
   Settings2,
   Sun,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import { useRepositories } from "../../api/queries";
+import type { AttentionFilter } from "../../api/types";
 import { relativeTime, repositoryDisplayName } from "../../app/format";
 import { useUIStore } from "../../app/store";
 import { GitViewerMark, IconButton, StatusPip, cx } from "../../design-system/primitives";
 import { filterRepositories, repositoryFilterOptions } from "./repositoryFilters";
+
+const pinnedFilterValues = new Set<AttentionFilter>(["all", "dirty", "staged"]);
+const pinnedFilterOptions = repositoryFilterOptions.filter((filter) =>
+  pinnedFilterValues.has(filter.value),
+);
+const overflowFilterOptions = repositoryFilterOptions.filter(
+  (filter) => !pinnedFilterValues.has(filter.value),
+);
+
+interface RepositoryRailFiltersProps {
+  value: AttentionFilter;
+  onChange: (value: AttentionFilter) => void;
+}
+
+export function RepositoryRailFilters({ value, onChange }: RepositoryRailFiltersProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const initialMenuFocusRef = useRef<"first" | "last" | null>(null);
+  const menuId = useId();
+  const promotedFilter = overflowFilterOptions.find((filter) => filter.value === value);
+  const visibleFilters = promotedFilter
+    ? [...pinnedFilterOptions, promotedFilter]
+    : pinnedFilterOptions;
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", closeOnOutsideClick);
+    return () => document.removeEventListener("mousedown", closeOnOutsideClick);
+  }, [menuOpen]);
+
+  useLayoutEffect(() => {
+    if (menuOpen && initialMenuFocusRef.current) {
+      const items = menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitemradio]");
+      items?.[initialMenuFocusRef.current === "first" ? 0 : items.length - 1]?.focus();
+      initialMenuFocusRef.current = null;
+    }
+  }, [menuOpen]);
+
+  const openMenuFromKeyboard = (position: "first" | "last") => {
+    initialMenuFocusRef.current = position;
+    setMenuOpen(true);
+  };
+
+  const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      openMenuFromKeyboard("first");
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      openMenuFromKeyboard("last");
+    } else if (event.key === "Escape" && menuOpen) {
+      event.preventDefault();
+      setMenuOpen(false);
+    }
+  };
+
+  const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitemradio]") ?? [],
+    );
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    let nextIndex: number | undefined;
+
+    if (event.key === "ArrowDown") nextIndex = (currentIndex + 1) % items.length;
+    if (event.key === "ArrowUp") nextIndex = (currentIndex - 1 + items.length) % items.length;
+    if (event.key === "Home") nextIndex = 0;
+    if (event.key === "End") nextIndex = items.length - 1;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setMenuOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    if (nextIndex !== undefined) {
+      event.preventDefault();
+      items[nextIndex]?.focus();
+    }
+  };
+
+  const selectOverflowFilter = (filter: AttentionFilter) => {
+    onChange(filter);
+    setMenuOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  return (
+    <div
+      className="rail-filters"
+      role="group"
+      aria-label="Repository filters"
+      ref={rootRef}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setMenuOpen(false);
+      }}
+    >
+      <div className="rail-filters__row">
+        {visibleFilters.map((filter) => (
+          <button
+            key={filter.value}
+            type="button"
+            className={value === filter.value ? "is-active" : ""}
+            aria-pressed={value === filter.value}
+            onClick={() => {
+              onChange(filter.value);
+              setMenuOpen(false);
+            }}
+          >
+            {filter.label}
+          </button>
+        ))}
+        <button
+          ref={triggerRef}
+          type="button"
+          className="rail-filters__more"
+          aria-label="More repository filters"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-controls={menuId}
+          onClick={() => setMenuOpen((open) => !open)}
+          onKeyDown={handleTriggerKeyDown}
+        >
+          <MoreHorizontal size={13} aria-hidden="true" />
+          More
+        </button>
+      </div>
+      {menuOpen && (
+        <div
+          id={menuId}
+          ref={menuRef}
+          className="rail-filter-menu"
+          role="menu"
+          aria-label="More repository filters"
+          onKeyDown={handleMenuKeyDown}
+        >
+          {overflowFilterOptions.map((filter) => (
+            <button
+              key={filter.value}
+              type="button"
+              role="menuitemradio"
+              aria-checked={value === filter.value}
+              className={value === filter.value ? "is-active" : ""}
+              onClick={() => selectOverflowFilter(filter.value)}
+            >
+              <span>{filter.label}</span>
+              {value === filter.value && <Check size={13} aria-hidden="true" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function RepositoryRail() {
   const { data: repositories = [], isLoading } = useRepositories();
@@ -162,18 +323,7 @@ export function RepositoryRail() {
         <kbd>/</kbd>
       </label>
 
-      <div className="rail-filters" aria-label="Repository filters">
-        {repositoryFilterOptions.map((filter) => (
-          <button
-            key={filter.value}
-            type="button"
-            className={attentionFilter === filter.value ? "is-active" : ""}
-            onClick={() => setAttentionFilter(filter.value)}
-          >
-            {filter.label}
-          </button>
-        ))}
-      </div>
+      <RepositoryRailFilters value={attentionFilter} onChange={setAttentionFilter} />
 
       <div className="rail-list">
         {isLoading &&
