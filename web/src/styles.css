@@ -1074,6 +1074,8 @@ kbd {
   display: flex;
   height: 100%;
   flex-direction: column;
+  container-name: repository-workspace;
+  container-type: inline-size;
   background: var(--surface-0);
 }
 .repository-header {
@@ -3558,10 +3560,7 @@ kbd {
   }
 }
 
-@media (max-width: 1200px) {
-  .repository-rail {
-    width: 240px;
-  }
+@container repository-workspace (max-width: 1100px) {
   .repository-header {
     grid-template-columns: minmax(210px, 0.8fr) minmax(210px, 0.7fr) auto;
     gap: 8px;
@@ -3584,6 +3583,12 @@ kbd {
   }
   .split-action__primary {
     padding: 0;
+  }
+}
+
+@media (max-width: 1200px) {
+  .repository-rail {
+    width: 240px;
   }
   .repository-board__header,
   .repository-row {

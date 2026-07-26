@@ -270,7 +270,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               <ChevronDown size={13} />
             </button>
             {pullMenuOpen && (
-              <div className="action-menu">
+              <div className="action-menu action-menu--right">
                 <button
                   type="button"
                   disabled={operation.isPending}
