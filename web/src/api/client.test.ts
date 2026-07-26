@@ -160,6 +160,62 @@ describe("live API client", () => {
     });
   });
 
+  it("falls back to the operation kind when displayCommand is null", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            id: "op-null-command",
+            repositoryId: "repo-1",
+            kind: "checkout",
+            state: "succeeded",
+            createdAt: "2026-07-25T00:00:00Z",
+            completedAt: "2026-07-25T00:00:01Z",
+            displayCommand: null,
+            stdout: "",
+            stderr: "",
+          },
+          202,
+        ),
+      ),
+    );
+
+    await expect(api.run("repo-1", "checkout", { ref: "main" })).resolves.toMatchObject({
+      label: "checkout",
+      status: "succeeded",
+    });
+  });
+
+  it("builds a hierarchical tree from flat API paths", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          entries: [
+            { name: "App.tsx", path: "web/src/app/App.tsx", kind: "file" },
+            { name: "README.md", path: "README.md", kind: "file" },
+          ],
+        }),
+      ),
+    );
+
+    const tree = await api.tree("repo-1");
+    expect(tree).toMatchObject([
+      {
+        name: "web",
+        type: "directory",
+        children: [
+          {
+            name: "src",
+            children: [{ name: "app", children: [{ name: "App.tsx", type: "file" }] }],
+          },
+        ],
+      },
+      { name: "README.md", type: "file" },
+    ]);
+  });
+
   it("preserves history cursors and fetches live commit detail and file diff", async () => {
     const sha = "a".repeat(40);
     const fetchMock = vi

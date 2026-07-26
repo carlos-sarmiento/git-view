@@ -49,6 +49,14 @@ func TestAPIRealRepositoryLifecycleSecurityLimitsAndInvalidation(t *testing.T) {
 		t.Fatalf("reconciled repositories=%#v err=%v", repositories, err)
 	}
 	fixture.repo = repositories[0].Repository
+	detailResponse := serve(t, handler, requestFor(t, http.MethodGet, "/api/v1/repositories/"+fixture.repo.ID, nil, apiHost, apiOrigin, false))
+	var detail struct {
+		FilesystemPath string `json:"filesystemPath"`
+	}
+	decodeResponse(t, detailResponse, &detail)
+	if detailResponse.Code != http.StatusOK || detail.FilesystemPath != fixture.repoPath {
+		t.Fatalf("repository detail filesystem path: status=%d path=%q body=%s", detailResponse.Code, detail.FilesystemPath, detailResponse.Body.String())
+	}
 
 	statusResponse := serve(t, handler, requestFor(t, http.MethodGet, "/api/v1/repositories/"+fixture.repo.ID+"/status", nil, apiHost, apiOrigin, false))
 	if statusResponse.Code != http.StatusOK {

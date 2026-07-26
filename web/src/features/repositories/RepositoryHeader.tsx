@@ -2,9 +2,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  Check,
   ChevronDown,
+  Clipboard,
   GitBranch,
+  GitFork,
   Home,
+  LoaderCircle,
   Pin,
   PinOff,
   Plus,
@@ -47,6 +51,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
   const [publishRemote, setPublishRemote] = useState("");
   const [alias, setAlias] = useState("");
   const [group, setGroup] = useState("");
+  const [pathCopied, setPathCopied] = useState(false);
 
   const localBranches = branches.filter((branch) => branch.kind === "local");
   const knownRemotes = useMemo(
@@ -66,8 +71,12 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
 
   if (!repository) return <header className="repository-header repository-header--loading" />;
 
-  const run = (kind: string, body?: unknown, onSuccess?: () => void) =>
+  const pendingAction = operation.isPending ? operation.variables?.operation : null;
+  const run = (kind: string, body?: unknown, onSuccess?: () => void) => {
+    if (operation.isPending) return;
     operation.mutate({ operation: kind, body }, { onSuccess });
+  };
+  const actionPending = (kind: string) => pendingAction === kind;
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.repository(repositoryId) });
@@ -96,6 +105,12 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
   };
 
   const actionError = operation.error ?? updateMetadata.error ?? rescan.error;
+  const filesystemPath = repository.filesystemPath ?? repository.path;
+  const actionErrorTitle = operation.error
+    ? `${operation.variables?.operation?.replaceAll("-", " ") ?? "Repository action"} failed`
+    : updateMetadata.error
+      ? "Repository metadata could not be saved"
+      : "Repository scan could not be started";
 
   return (
     <>
@@ -106,13 +121,33 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             label="Back to repository dashboard"
             onClick={() => selectRepository(null)}
           />
-          <span className={cx("repository-header__sigil", `is-${repository.health}`)}>
-            {(repository.alias ?? repository.name).slice(0, 2).toUpperCase()}
+          <span
+            className={cx("repository-header__sigil", `is-${repository.health}`)}
+            title={`Repository status: ${repository.health}`}
+            aria-label={`Repository status: ${repository.health}`}
+          >
+            <GitFork size={16} aria-hidden="true" />
           </span>
-          <span>
+          <div className="repository-header__name">
             <strong>{repository.alias ?? repository.name}</strong>
-            <small>{repository.path}</small>
-          </span>
+            <span className="repository-header__path">
+              <span>Filesystem</span>
+              <code title={filesystemPath}>{filesystemPath}</code>
+              <button
+                type="button"
+                aria-label="Copy repository filesystem path"
+                title="Copy repository filesystem path"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(filesystemPath);
+                  setPathCopied(true);
+                  window.setTimeout(() => setPathCopied(false), 1800);
+                }}
+              >
+                {pathCopied ? <Check size={12} /> : <Clipboard size={12} />}
+                <span>{pathCopied ? "Copied" : "Copy"}</span>
+              </button>
+            </span>
+          </div>
           {repository.worktreeLabel && <Pill tone="info">{repository.worktreeLabel}</Pill>}
           <IconButton
             icon={repository.pinned ? PinOff : Pin}
@@ -131,6 +166,8 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           <button
             type="button"
             className="branch-picker"
+            title="Switch or create branch"
+            disabled={operation.isPending}
             onClick={() => setBranchMenuOpen((open) => !open)}
             aria-expanded={branchMenuOpen}
           >
@@ -156,6 +193,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                   key={branch.name}
                   className={branch.current ? "is-current" : ""}
                   disabled={branch.current}
+                  title={branch.current ? `${branch.name} is current` : `Switch to ${branch.name}`}
                   onClick={() =>
                     run("checkout", { ref: branch.name }, () => setBranchMenuOpen(false))
                   }
@@ -180,18 +218,40 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
         </div>
 
         <nav className="repository-actions" aria-label="Repository actions">
-          <button type="button" onClick={() => run("fetch")}>
-            <ArrowDownToLine size={15} />
-            <span>Fetch</span>
+          <button
+            type="button"
+            aria-label={actionPending("fetch") ? "Fetching repository" : "Fetch"}
+            title="Fetch repository"
+            disabled={operation.isPending}
+            onClick={() => run("fetch")}
+          >
+            {actionPending("fetch") ? (
+              <LoaderCircle className="is-spinning" size={15} />
+            ) : (
+              <ArrowDownToLine size={15} />
+            )}
+            <span>{actionPending("fetch") ? "Fetching…" : "Fetch"}</span>
           </button>
           <div className="split-action action-menu-anchor">
-            <button type="button" onClick={() => run("pull", { mode: "configured" })}>
-              <RotateCw size={15} />
-              <span>Pull</span>
+            <button
+              type="button"
+              aria-label={actionPending("pull") ? "Pulling repository" : "Pull"}
+              title="Pull repository"
+              disabled={operation.isPending}
+              onClick={() => run("pull", { mode: "configured" })}
+            >
+              {actionPending("pull") ? (
+                <LoaderCircle className="is-spinning" size={15} />
+              ) : (
+                <RotateCw size={15} />
+              )}
+              <span>{actionPending("pull") ? "Pulling…" : "Pull"}</span>
             </button>
             <button
               type="button"
               aria-label="Pull options"
+              title="Pull options"
+              disabled={operation.isPending}
               aria-expanded={pullMenuOpen}
               onClick={() => setPullMenuOpen((open) => !open)}
             >
@@ -201,6 +261,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               <div className="action-menu">
                 <button
                   type="button"
+                  disabled={operation.isPending}
                   onClick={() => {
                     run("pull", { mode: "configured" });
                     setPullMenuOpen(false);
@@ -211,6 +272,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                 </button>
                 <button
                   type="button"
+                  disabled={operation.isPending}
                   onClick={() => {
                     run("pull", { mode: "rebase" });
                     setPullMenuOpen(false);
@@ -224,25 +286,48 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           </div>
           <button
             type="button"
-            disabled={!repository.upstream && knownRemotes.length === 0}
+            aria-label={repository.upstream ? "Push" : "Publish"}
+            title={repository.upstream ? "Push repository" : "Publish branch"}
+            disabled={operation.isPending || (!repository.upstream && knownRemotes.length === 0)}
             onClick={() => (repository.upstream ? run("push") : openPublishDialog())}
           >
-            <ArrowUpFromLine size={15} />
-            <span>{repository.upstream ? "Push" : "Publish"}</span>
+            {actionPending("push") || actionPending("publish") ? (
+              <LoaderCircle className="is-spinning" size={15} />
+            ) : (
+              <ArrowUpFromLine size={15} />
+            )}
+            <span>
+              {actionPending("push")
+                ? "Pushing…"
+                : actionPending("publish")
+                  ? "Publishing…"
+                  : repository.upstream
+                    ? "Push"
+                    : "Publish"}
+            </span>
           </button>
           <div className="split-action action-menu-anchor">
             <button
               type="button"
               className="action-emphasis"
+              aria-label={actionPending("sync") ? "Syncing repository" : "Sync"}
+              title="Sync repository"
+              disabled={operation.isPending}
               onClick={() => run("sync", { pullMode: "configured" })}
             >
-              <Waypoints size={15} />
-              <span>Sync</span>
+              {actionPending("sync") ? (
+                <LoaderCircle className="is-spinning" size={15} />
+              ) : (
+                <Waypoints size={15} />
+              )}
+              <span>{actionPending("sync") ? "Syncing…" : "Sync"}</span>
             </button>
             <button
               type="button"
               className="action-emphasis"
               aria-label="Sync options"
+              title="Sync options"
+              disabled={operation.isPending}
               aria-expanded={syncMenuOpen}
               onClick={() => setSyncMenuOpen((open) => !open)}
             >
@@ -252,6 +337,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               <div className="action-menu action-menu--right">
                 <button
                   type="button"
+                  disabled={operation.isPending}
                   onClick={() => {
                     run("sync", { pullMode: "configured" });
                     setSyncMenuOpen(false);
@@ -262,6 +348,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                 </button>
                 <button
                   type="button"
+                  disabled={operation.isPending}
                   onClick={() => {
                     run("sync", { pullMode: "rebase" });
                     setSyncMenuOpen(false);
@@ -274,30 +361,22 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             )}
           </div>
           <span className="toolbar-divider" />
-          <IconButton icon={RefreshCw} label="Refresh repository state" onClick={refresh} />
           <IconButton
-            icon={ScanSearch}
-            label="Rescan configured roots"
+            icon={RefreshCw}
+            label="Refresh repository state"
+            disabled={operation.isPending}
+            onClick={refresh}
+          />
+          <IconButton
+            icon={rescan.isPending ? LoaderCircle : ScanSearch}
+            label={rescan.isPending ? "Rescanning configured roots" : "Rescan configured roots"}
+            className={rescan.isPending ? "is-spinning" : undefined}
+            disabled={rescan.isPending || operation.isPending}
             onClick={() => rescan.mutate()}
           />
         </nav>
       </header>
-      {actionError && (
-        <div className="repository-action-error" role="alert">
-          <strong>Repository action failed</strong>
-          <span>{actionError.message}</span>
-          <button
-            type="button"
-            onClick={() => {
-              operation.reset();
-              updateMetadata.reset();
-              rescan.reset();
-            }}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      <ActionError error={actionError} title={actionErrorTitle} />
 
       <DialogFrame
         open={branchDialogOpen}
@@ -357,7 +436,6 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           />
           <span>Switch to the new branch after creation.</span>
         </label>
-        <ActionError error={operation.error} title="Branch could not be created" />
       </DialogFrame>
 
       <DialogFrame
@@ -408,7 +486,6 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           </code>{" "}
           as upstream.
         </p>
-        <ActionError error={operation.error} title="Branch could not be published" />
       </DialogFrame>
 
       <DialogFrame
@@ -457,7 +534,6 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             placeholder="Active builds"
           />
         </label>
-        <ActionError error={updateMetadata.error} title="Metadata could not be saved" />
       </DialogFrame>
     </>
   );

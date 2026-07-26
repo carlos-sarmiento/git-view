@@ -4,6 +4,7 @@ import {
   File,
   FilePlus2,
   Folder,
+  FolderOpen,
   FolderMinus,
   FolderPlus,
   FolderTree,
@@ -14,10 +15,11 @@ import {
   ShieldAlert,
   Trash2,
 } from "lucide-react";
+import { useState } from "react";
 import type { FileChange } from "../../api/types";
 import { fileStatusCode, fileStatusLabel } from "../../app/format";
 import { useUIStore } from "../../app/store";
-import { IconButton, SegmentedControl, cx } from "../../design-system/primitives";
+import { ActionError, IconButton, SegmentedControl, cx } from "../../design-system/primitives";
 
 type ChangeScope = "files" | "folders" | "all";
 
@@ -25,10 +27,16 @@ function ChangeRow({
   change,
   baseline,
   onAction,
+  depth = 0,
+  treeMode = false,
+  disabled = false,
 }: {
   change: FileChange;
   baseline: "staged" | "unstaged";
   onAction: (kind: string, path: string, scope: ChangeScope) => void;
+  depth?: number;
+  treeMode?: boolean;
+  disabled?: boolean;
 }) {
   const { selectedPath, selectedBaseline, selectPath } = useUIStore();
   const segments = change.path.split("/");
@@ -39,6 +47,7 @@ function ChangeRow({
   return (
     <div
       className={cx("change-row", selected && "is-selected")}
+      style={treeMode ? { paddingLeft: 12 + depth * 16 } : undefined}
       role="button"
       tabIndex={0}
       onClick={select}
@@ -52,7 +61,7 @@ function ChangeRow({
       <File size={14} aria-hidden="true" />
       <span className="change-row__path">
         <strong>{filename}</strong>
-        <small>{segments.join("/")}</small>
+        {!treeMode && <small>{segments.join("/")}</small>}
       </span>
       <span className="change-row__stats">
         {change.additions !== undefined && <span className="additions">+{change.additions}</span>}
@@ -70,6 +79,7 @@ function ChangeRow({
           <IconButton
             icon={Minus}
             label={`Unstage ${change.path}`}
+            disabled={disabled}
             onClick={(event) => {
               event.stopPropagation();
               onAction("unstage", change.path, "files");
@@ -79,6 +89,7 @@ function ChangeRow({
           <IconButton
             icon={Plus}
             label={`Stage ${change.path}`}
+            disabled={disabled}
             onClick={(event) => {
               event.stopPropagation();
               onAction("stage", change.path, "files");
@@ -89,6 +100,7 @@ function ChangeRow({
           <IconButton
             icon={baseline === "staged" ? FolderMinus : FolderPlus}
             label={`${baseline === "staged" ? "Unstage" : "Stage"} folder ${folder}`}
+            disabled={disabled}
             onClick={(event) => {
               event.stopPropagation();
               onAction(baseline === "staged" ? "unstage" : "stage", folder, "folders");
@@ -103,6 +115,7 @@ function ChangeRow({
                 ? `Delete untracked path ${change.path}`
                 : `Discard working-tree changes in ${change.path}`
             }
+            disabled={disabled}
             onClick={(event) => {
               event.stopPropagation();
               onAction("discard", change.path, "files");
@@ -111,6 +124,120 @@ function ChangeRow({
         )}
       </span>
     </div>
+  );
+}
+
+export interface ChangeTreeDirectory {
+  name: string;
+  path: string;
+  directories: ChangeTreeDirectory[];
+  files: FileChange[];
+}
+
+function buildChangeTree(changes: FileChange[]) {
+  const roots: ChangeTreeDirectory[] = [];
+  const rootFiles: FileChange[] = [];
+  const byPath = new Map<string, ChangeTreeDirectory>();
+
+  const ensureDirectory = (path: string) => {
+    const existing = byPath.get(path);
+    if (existing) return existing;
+    const segments = path.split("/");
+    const name = segments.pop() ?? path;
+    const parentPath = segments.join("/");
+    const directory: ChangeTreeDirectory = { name, path, directories: [], files: [] };
+    byPath.set(path, directory);
+    if (parentPath) ensureDirectory(parentPath).directories.push(directory);
+    else roots.push(directory);
+    return directory;
+  };
+
+  for (const change of changes) {
+    const segments = change.path.split("/");
+    segments.pop();
+    const parentPath = segments.join("/");
+    if (parentPath) ensureDirectory(parentPath).files.push(change);
+    else rootFiles.push(change);
+  }
+
+  const sortDirectories = (directories: ChangeTreeDirectory[]) => {
+    directories.sort((left, right) => left.name.localeCompare(right.name));
+    directories.forEach((directory) => {
+      directory.files.sort((left, right) => left.path.localeCompare(right.path));
+      sortDirectories(directory.directories);
+    });
+  };
+  sortDirectories(roots);
+  rootFiles.sort((left, right) => left.path.localeCompare(right.path));
+  return { directories: roots, files: rootFiles };
+}
+
+function compactChangeDirectory(directory: ChangeTreeDirectory) {
+  const names = [directory.name];
+  let current = directory;
+  while (current.files.length === 0 && current.directories.length === 1) {
+    current = current.directories[0];
+    names.push(current.name);
+  }
+  return { label: names.join(" / "), directory: current };
+}
+
+function ChangeDirectory({
+  directory,
+  depth,
+  baseline,
+  onAction,
+  disabled,
+}: {
+  directory: ChangeTreeDirectory;
+  depth: number;
+  baseline: "staged" | "unstaged";
+  onAction: (kind: string, path?: string, scope?: ChangeScope) => void;
+  disabled: boolean;
+}) {
+  const [open, setOpen] = useState(true);
+  const compacted = compactChangeDirectory(directory);
+  return (
+    <section className="change-tree-directory" aria-label={`Folder ${compacted.label}`}>
+      <button
+        type="button"
+        className="change-tree-directory__row"
+        style={{ paddingLeft: 10 + depth * 16 }}
+        aria-expanded={open}
+        title={`${open ? "Collapse" : "Expand"} ${compacted.label}`}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {open ? <FolderOpen size={14} /> : <Folder size={14} />}
+        <span>{compacted.label}</span>
+        <small>{compacted.directory.files.length + compacted.directory.directories.length}</small>
+      </button>
+      {open && (
+        <div>
+          {compacted.directory.files.map((change) => (
+            <ChangeRow
+              key={`${baseline}-${change.path}`}
+              change={change}
+              baseline={baseline}
+              depth={depth + 1}
+              treeMode
+              disabled={disabled}
+              onAction={(kind, path, scope) => onAction(kind, path, scope)}
+            />
+          ))}
+          {compacted.directory.directories.map((child) => (
+            <ChangeDirectory
+              key={child.path}
+              directory={child}
+              depth={depth + 1}
+              baseline={baseline}
+              onAction={onAction}
+              disabled={disabled}
+            />
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -123,6 +250,7 @@ function ChangeGroup({
   actionLabel,
   onAction,
   layout,
+  disabled,
 }: {
   title: string;
   count: number;
@@ -132,18 +260,10 @@ function ChangeGroup({
   actionLabel: string;
   onAction: (kind: string, path?: string, scope?: ChangeScope) => void;
   layout: "tree" | "flat";
+  disabled: boolean;
 }) {
-  const directoryGroups = Array.from(
-    changes.reduce((groups, change) => {
-      const segments = change.path.split("/");
-      segments.pop();
-      const directory = segments.join("/") || "Repository root";
-      const existing = groups.get(directory) ?? [];
-      existing.push(change);
-      groups.set(directory, existing);
-      return groups;
-    }, new Map<string, FileChange[]>()),
-  ).sort(([left], [right]) => left.localeCompare(right));
+  const [open, setOpen] = useState(true);
+  const tree = buildChangeTree(changes);
 
   const rows = (items: FileChange[]) =>
     items.map((change) => (
@@ -151,6 +271,7 @@ function ChangeGroup({
         key={`${baseline}-${change.path}`}
         change={change}
         baseline={baseline}
+        disabled={disabled}
         onAction={(kind, path, scope) => onAction(kind, path, scope)}
       />
     ));
@@ -158,37 +279,56 @@ function ChangeGroup({
   return (
     <section className={cx("change-group", `is-${tone}`)}>
       <header>
-        <button type="button" aria-label={`Collapse ${title}`}>
-          <ChevronDown size={14} />
+        <button
+          type="button"
+          aria-label={`${open ? "Collapse" : "Expand"} ${title}`}
+          title={`${open ? "Collapse" : "Expand"} ${title}`}
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
         <strong>{title}</strong>
         <span>{count}</span>
         <button
           type="button"
           className="group-action"
+          disabled={disabled}
           onClick={() => onAction(baseline === "staged" ? "unstage" : "stage", undefined, "all")}
         >
           {actionLabel}
         </button>
       </header>
-      <div>
-        {layout === "flat"
-          ? rows(changes)
-          : directoryGroups.map(([directory, items]) => (
-              <section
-                className="change-directory-group"
-                aria-label={`Folder ${directory}`}
-                key={`${baseline}-${directory}`}
-              >
-                <header>
-                  <Folder size={12} />
-                  <span>{directory}</span>
-                  <small>{items.length}</small>
-                </header>
-                {rows(items)}
-              </section>
-            ))}
-      </div>
+      {open && (
+        <div>
+          {layout === "flat" ? (
+            rows(changes)
+          ) : (
+            <>
+              {tree.files.map((change) => (
+                <ChangeRow
+                  key={`${baseline}-${change.path}`}
+                  change={change}
+                  baseline={baseline}
+                  treeMode
+                  disabled={disabled}
+                  onAction={(kind, path, scope) => onAction(kind, path, scope)}
+                />
+              ))}
+              {tree.directories.map((directory) => (
+                <ChangeDirectory
+                  key={directory.path}
+                  directory={directory}
+                  depth={0}
+                  baseline={baseline}
+                  onAction={onAction}
+                  disabled={disabled}
+                />
+              ))}
+            </>
+          )}
+        </div>
+      )}
     </section>
   );
 }
@@ -197,10 +337,12 @@ export function ChangeList({
   files,
   onAction,
   error,
+  pendingAction,
 }: {
   files: FileChange[];
   onAction: (kind: string, path?: string, scope?: ChangeScope) => void;
   error?: Error | null;
+  pendingAction?: string | null;
 }) {
   const { changeListMode, setChangeListMode } = useUIStore();
   const staged = files.filter((file) => file.staged);
@@ -212,7 +354,11 @@ export function ChangeList({
       <header className="change-list__toolbar">
         <span>
           <strong>Working copy</strong>
-          <small>{files.length} paths</small>
+          <small>
+            {pendingAction
+              ? `${pendingAction.replaceAll("-", " ")} in progress…`
+              : `${files.length} paths`}
+          </small>
         </span>
         <SegmentedControl
           value={changeListMode}
@@ -224,12 +370,7 @@ export function ChangeList({
           ]}
         />
       </header>
-      {error && (
-        <div className="change-action-error" role="alert">
-          <strong>Git action could not be queued</strong>
-          <span>{error.message}</span>
-        </div>
-      )}
+      <ActionError error={error ?? null} title="Git action could not be queued" />
       {conflicts.length > 0 && (
         <div className="operation-state-banner">
           <ShieldAlert size={15} />
@@ -250,6 +391,7 @@ export function ChangeList({
           actionLabel="Unstage all"
           onAction={onAction}
           layout={changeListMode}
+          disabled={Boolean(pendingAction)}
         />
       )}
       {unstaged.length > 0 && (
@@ -262,6 +404,7 @@ export function ChangeList({
           actionLabel="Stage all"
           onAction={onAction}
           layout={changeListMode}
+          disabled={Boolean(pendingAction)}
         />
       )}
       {!files.length && (

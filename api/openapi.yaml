@@ -1569,6 +1569,7 @@ components:
         - lastActivity
         - lastOperation
         - stale
+        - filesystemPath
         - gitDirectory
         - commonGitDirectory
       properties:
@@ -1613,6 +1614,9 @@ components:
             - type: "null"
         stale:
           type: boolean
+        filesystemPath:
+          type: string
+          readOnly: true
         gitDirectory:
           type: string
           readOnly: true

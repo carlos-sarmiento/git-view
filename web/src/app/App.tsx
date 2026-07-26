@@ -6,6 +6,7 @@ import { RepositoryRail } from "../features/repositories/RepositoryRail";
 import { RepositoryWorkspace } from "../features/repositories/RepositoryWorkspace";
 import { useUIStore } from "./store";
 import { UIPreferenceSync } from "./UIPreferenceSync";
+import { ToastProvider } from "../design-system/toasts";
 
 export function App() {
   const { theme, selectedRepositoryId, setRepositoryQuery } = useUIStore();
@@ -36,7 +37,7 @@ export function App() {
   }, [setRepositoryQuery]);
 
   return (
-    <>
+    <ToastProvider>
       <UIPreferenceSync />
       <div className="app-shell">
         <RepositoryRail />
@@ -51,6 +52,6 @@ export function App() {
           <OperationDrawer />
         </div>
       </div>
-    </>
+    </ToastProvider>
   );
 }

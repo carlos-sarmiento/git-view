@@ -787,6 +787,7 @@ func (s *Server) getRepository(w http.ResponseWriter, r *http.Request) {
 		latestPointer = &latest
 	}
 	response := s.repositorySummary(r.Context(), summary, latestPointer)
+	response["filesystemPath"] = summary.Repository.WorktreePath
 	response["gitDirectory"] = summary.Repository.GitDir
 	response["commonGitDirectory"] = summary.Repository.CommonGitDir
 	if summary.Repository.GitDir != summary.Repository.CommonGitDir {

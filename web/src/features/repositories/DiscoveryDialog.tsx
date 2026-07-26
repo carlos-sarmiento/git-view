@@ -342,6 +342,7 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
               <button
                 type="button"
                 aria-label={`Delete exclusion ${exclusion.relativePath}`}
+                title={`Delete exclusion ${exclusion.relativePath}`}
                 onClick={() => setPendingDelete(exclusion)}
               >
                 <Trash2 size={14} />
@@ -394,7 +395,6 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
           Future scans may discover repositories beneath this path. Existing indexed repositories
           are not deleted by this action.
         </p>
-        <ActionError error={deleteExclusion.error} title="Exclusion could not be deleted" />
       </DialogFrame>
     </>
   );

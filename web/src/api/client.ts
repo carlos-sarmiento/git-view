@@ -243,7 +243,7 @@ interface RawOperation {
   createdAt: string;
   startedAt?: string | null;
   completedAt?: string | null;
-  displayCommand: string;
+  displayCommand?: string | string[] | null;
   stdout?: { text: string };
   stderr?: { text: string };
   failure?: { summary: string } | null;
@@ -262,7 +262,7 @@ interface RawLiveOperation {
   createdAt: string;
   startedAt?: string | null;
   completedAt?: string | null;
-  displayCommand: string[];
+  displayCommand?: string | string[] | null;
   stdout?: string;
   stderr?: string;
   failureCategory?: string;
@@ -363,6 +363,7 @@ function normalizeRepositoryDetail(raw: RawRepository | RepositoryDetail): Repos
   if ("gitDirectory" in raw) return raw;
   return {
     ...normalizeRepository(raw),
+    filesystemPath: raw.canonicalWorktreePath,
     gitDirectory: raw.canonicalGitDirectory ?? "",
     commonGitDirectory: raw.canonicalCommonGitDirectory ?? "",
   };
@@ -396,12 +397,57 @@ function normalizeStatus(raw: RawRepositoryStatus | RepositoryStatus): Repositor
 
 function normalizeTree(raw: RawTreeListing | TreeNode[]): TreeNode[] {
   if (Array.isArray(raw)) return raw;
-  return raw.entries.map((entry) => ({
-    name: entry.name,
-    path: entry.path,
-    type: entry.kind === "directory" ? "directory" : "file",
-    status: entry.status && entry.status !== "unchanged" ? fileStatus(entry.status) : undefined,
-  }));
+
+  const roots: TreeNode[] = [];
+  const directories = new Map<string, TreeNode>();
+
+  const ensureDirectory = (path: string) => {
+    const normalized = path.replace(/^\/+|\/+$/g, "");
+    if (!normalized) return null;
+    const existing = directories.get(normalized);
+    if (existing) return existing;
+
+    const segments = normalized.split("/");
+    const name = segments.pop() ?? normalized;
+    const parentPath = segments.join("/");
+    const node: TreeNode = { name, path: normalized, type: "directory", children: [] };
+    directories.set(normalized, node);
+    const parent = ensureDirectory(parentPath);
+    (parent?.children ?? roots).push(node);
+    return node;
+  };
+
+  for (const entry of raw.entries) {
+    const path = entry.path.replace(/^\/+|\/+$/g, "");
+    if (!path) continue;
+    if (entry.kind === "directory") {
+      const directory = ensureDirectory(path);
+      if (directory && entry.status && entry.status !== "unchanged") {
+        directory.status = fileStatus(entry.status);
+      }
+      continue;
+    }
+
+    const segments = path.split("/");
+    const name = segments.pop() ?? entry.name;
+    const parent = ensureDirectory(segments.join("/"));
+    (parent?.children ?? roots).push({
+      name,
+      path,
+      type: "file",
+      status: entry.status && entry.status !== "unchanged" ? fileStatus(entry.status) : undefined,
+    });
+  }
+
+  const sortTree = (nodes: TreeNode[]) => {
+    nodes.sort((left, right) => {
+      if (left.type !== right.type) return left.type === "directory" ? -1 : 1;
+      return left.name.localeCompare(right.name);
+    });
+    nodes.forEach((node) => sortTree(node.children ?? []));
+  };
+  sortTree(roots);
+  return roots;
 }
 
 function languageForPath(path: string, mediaType?: string) {
@@ -532,7 +578,7 @@ function normalizeOperation(raw: RawOperation | RawLiveOperation | GitOperation)
       repositoryId: raw.repositoryId,
       repositoryName: raw.repositoryId,
       kind: raw.kind,
-      label: raw.displayCommand.join(" ") || raw.kind.replaceAll("_", " "),
+      label: operationLabel(raw.displayCommand, raw.kind),
       status: raw.state,
       createdAt: raw.createdAt,
       completedAt: raw.completedAt ?? undefined,
@@ -553,7 +599,7 @@ function normalizeOperation(raw: RawOperation | RawLiveOperation | GitOperation)
     repositoryId: raw.repoId,
     repositoryName: raw.repoId,
     kind: raw.kind,
-    label: raw.displayCommand,
+    label: operationLabel(raw.displayCommand, raw.kind),
     status: raw.state,
     createdAt: raw.createdAt,
     completedAt: raw.completedAt ?? undefined,
@@ -567,6 +613,11 @@ function normalizeOperation(raw: RawOperation | RawLiveOperation | GitOperation)
     stateBefore: raw.stateBefore,
     stateAfter: raw.stateAfter,
   };
+}
+
+function operationLabel(displayCommand: string | string[] | null | undefined, kind: string) {
+  const label = Array.isArray(displayCommand) ? displayCommand.join(" ") : displayCommand;
+  return label?.trim() || kind.replaceAll("_", " ").replaceAll("-", " ");
 }
 
 function normalizeScan(raw: RawScan | ScanSummary): ScanSummary {

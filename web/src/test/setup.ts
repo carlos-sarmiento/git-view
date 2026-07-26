@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { afterEach } from "vitest";
+import { afterEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 
 afterEach(() => cleanup());
@@ -17,6 +17,10 @@ const storage = {
 };
 
 Object.defineProperty(window, "localStorage", { configurable: true, value: storage });
+Object.defineProperty(navigator, "clipboard", {
+  configurable: true,
+  value: { writeText: vi.fn().mockResolvedValue(undefined) },
+});
 
 class ResizeObserverMock {
   observe() {}

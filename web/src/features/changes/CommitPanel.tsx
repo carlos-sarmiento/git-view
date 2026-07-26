@@ -1,6 +1,7 @@
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   CircleAlert,
   GitCommitHorizontal,
   History,
@@ -14,10 +15,12 @@ export function CommitPanel({
   repositoryId,
   stagedCount,
   publishedLikely = false,
+  onCollapse,
 }: {
   repositoryId: string;
   stagedCount: number;
   publishedLikely?: boolean;
+  onCollapse?: () => void;
 }) {
   const [summary, setSummary] = useState("");
   const [body, setBody] = useState("");
@@ -58,9 +61,21 @@ export function CommitPanel({
           <GitCommitHorizontal size={15} />
           <strong>Create commit</strong>
         </span>
-        <button type="button" aria-label="Recent commit messages">
-          <History size={14} />
-        </button>
+        <span className="commit-panel__header-actions">
+          <button type="button" aria-label="Recent commit messages" title="Recent commit messages">
+            <History size={14} />
+          </button>
+          {onCollapse && (
+            <button
+              type="button"
+              aria-label="Collapse create commit panel"
+              title="Collapse create commit panel"
+              onClick={onCollapse}
+            >
+              <ChevronRight size={14} />
+            </button>
+          )}
+        </span>
       </header>
       <div className="commit-panel__mode">
         <button
@@ -154,7 +169,12 @@ export function CommitPanel({
           <button type="button" disabled={!canCommit || operation.isPending} onClick={submit}>
             {operation.isPending ? "Queueing…" : mode === "amend" ? "Amend commit" : "Commit"}
           </button>
-          <button type="button" disabled={!canCommit} aria-label="Commit options">
+          <button
+            type="button"
+            disabled={!canCommit || operation.isPending}
+            aria-label="Commit options"
+            title="Commit options"
+          >
             <ChevronDown size={13} />
           </button>
         </div>

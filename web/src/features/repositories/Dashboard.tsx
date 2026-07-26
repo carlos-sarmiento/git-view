@@ -190,6 +190,7 @@ export function Dashboard() {
             <button
               type="button"
               aria-label="Clear repository search"
+              title="Clear repository search"
               onClick={() => setRepositoryQuery("")}
             >
               <X size={13} />

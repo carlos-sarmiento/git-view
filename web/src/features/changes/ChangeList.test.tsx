@@ -30,13 +30,17 @@ describe("ChangeList", () => {
     expect(onAction).toHaveBeenCalledWith("stage", "internal/gitstate/status.go", "files");
   });
 
-  it("groups paths by directory in tree mode and removes groups in flat mode", async () => {
+  it("renders and collapses compacted directory chains in tree mode", async () => {
     const user = userEvent.setup();
     render(<ChangeList files={mockStatus.files} onAction={() => {}} />);
-    expect(screen.getAllByRole("region", { name: "Folder web/src/app" })).toHaveLength(2);
+    expect(screen.getAllByRole("region", { name: "Folder web / src" })).toHaveLength(2);
+    expect(screen.getAllByRole("region", { name: "Folder app" })).toHaveLength(2);
+
+    await user.click(screen.getAllByTitle("Collapse app")[0]);
+    expect(screen.getAllByText("App.tsx")).toHaveLength(1);
 
     await user.click(screen.getByRole("button", { name: "Flat" }));
 
-    expect(screen.queryByRole("region", { name: "Folder web/src/app" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Folder web / src" })).not.toBeInTheDocument();
   });
 });

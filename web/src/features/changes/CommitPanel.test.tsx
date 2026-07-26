@@ -1,6 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderWithClient } from "../../test/render";
 import { CommitPanel } from "./CommitPanel";
 
@@ -29,5 +29,16 @@ describe("CommitPanel", () => {
       "Update tracked files",
     );
     expect(screen.getByRole("button", { name: "Commit" })).toBeEnabled();
+  });
+
+  it("provides a labelled control to collapse the commit composer", async () => {
+    const onCollapse = vi.fn();
+    const user = userEvent.setup();
+    renderWithClient(
+      <CommitPanel repositoryId="gitviewer" stagedCount={3} onCollapse={onCollapse} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Collapse create commit panel" }));
+    expect(onCollapse).toHaveBeenCalledOnce();
   });
 });

@@ -56,15 +56,7 @@ export function RepositoryWorkspace({ repositoryId }: { repositoryId: string }) 
           </div>
         </div>
       )}
-      {operation.error && (
-        <div className="repository-action-error" role="alert">
-          <strong>Interrupted operation action failed</strong>
-          <span>{operation.error.message}</span>
-          <button type="button" onClick={() => operation.reset()}>
-            Dismiss
-          </button>
-        </div>
-      )}
+      <ActionError error={operation.error} title="Interrupted operation action failed" />
       <nav className="workspace-tabs" aria-label="Repository workspace">
         {modes.map(({ value, label, icon: Icon }) => (
           <button
@@ -132,7 +124,6 @@ export function RepositoryWorkspace({ repositoryId }: { repositoryId: string }) 
         {operationState?.conflicts.map((path) => (
           <code key={path}>{path}</code>
         ))}
-        <ActionError error={operation.error} title="Abort could not be queued" />
       </DialogFrame>
     </div>
   );

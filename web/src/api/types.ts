@@ -46,6 +46,7 @@ export interface RepositorySummary {
 }
 
 export interface RepositoryDetail extends RepositorySummary {
+  filesystemPath?: string;
   gitDirectory: string;
   commonGitDirectory: string;
   worktreeLabel?: string;

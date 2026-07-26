@@ -5,7 +5,7 @@ import { useFileContent, useRepositoryStatus, useRepositoryTree } from "../../ap
 import type { TreeNode } from "../../api/types";
 import { useSyncedPanelLayout } from "../../app/panelLayouts";
 import { useUIStore } from "../../app/store";
-import { EmptyState, IconButton } from "../../design-system/primitives";
+import { ActionError, EmptyState, IconButton, Skeleton } from "../../design-system/primitives";
 import { FileTree } from "./FileTree";
 import { SourceViewer } from "./SourceViewer";
 import { diffBaselineForFile } from "./diffContext";
@@ -21,13 +21,18 @@ function filterTree(nodes: TreeNode[], query: string): TreeNode[] {
 }
 
 export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
-  const { data: tree = [] } = useRepositoryTree(repositoryId);
+  const treeQuery = useRepositoryTree(repositoryId);
+  const { data: tree = [], isLoading: treeLoading, error: treeError } = treeQuery;
   const { data: status } = useRepositoryStatus(repositoryId);
   const { theme, selectedPath, selectPath, setWorkspaceMode } = useUIStore();
   const [query, setQuery] = useState("");
   const panelLayout = useSyncedPanelLayout("files");
   const filteredTree = useMemo(() => filterTree(tree, query), [tree, query]);
-  const { data: file } = useFileContent(repositoryId, selectedPath);
+  const {
+    data: file,
+    isLoading: fileLoading,
+    error: fileError,
+  } = useFileContent(repositoryId, selectedPath);
   const breadcrumbs = selectedPath?.split("/") ?? [];
 
   return (
@@ -51,11 +56,30 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
               />
             </label>
           </header>
-          <FileTree
-            nodes={filteredTree}
-            selectedPath={selectedPath}
-            onSelect={(path) => selectPath(path)}
-          />
+          <ActionError error={treeError} title="Repository files could not be loaded" />
+          {treeLoading ? (
+            <div className="file-tree-loading" aria-label="Loading repository files">
+              <Skeleton />
+              <Skeleton />
+              <Skeleton />
+              <Skeleton />
+            </div>
+          ) : filteredTree.length ? (
+            <FileTree
+              nodes={filteredTree}
+              selectedPath={selectedPath}
+              onSelect={(path) => selectPath(path)}
+              expandAll={Boolean(query.trim())}
+            />
+          ) : (
+            <p className="file-tree-empty">
+              {treeError
+                ? "The file tree could not be loaded. See the error notification for details."
+                : query
+                  ? "No file paths match this search."
+                  : "This repository does not contain any files."}
+            </p>
+          )}
         </section>
       </Panel>
       <PanelResizeHandle className="resize-handle" />
@@ -84,6 +108,14 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
                   <IconButton icon={Columns2} label="Split file view" />
                 </div>
               </header>
+              <ActionError error={fileError} title="File content could not be loaded" />
+              {fileLoading && (
+                <div className="source-loading" aria-label="Loading file content">
+                  <Skeleton />
+                  <Skeleton />
+                  <Skeleton />
+                </div>
+              )}
               {file?.truncated && (
                 <div className="limit-banner">Showing a bounded preview of this large file.</div>
               )}
@@ -91,6 +123,13 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
                 <div className="source-editor">
                   <SourceViewer file={file} theme={theme} />
                 </div>
+              )}
+              {!fileLoading && fileError && (
+                <EmptyState
+                  icon={FileSearch}
+                  title="File could not be opened"
+                  detail="The full error is available in the notification. Choose another file or retry after refreshing repository state."
+                />
               )}
             </>
           ) : (

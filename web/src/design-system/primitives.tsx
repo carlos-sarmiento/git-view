@@ -1,6 +1,7 @@
-import { useEffect, useId } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
+import { useToasts } from "./toasts";
 
 // Shared only inside this leaf design-system module; safe for component refresh boundaries.
 // eslint-disable-next-line react-refresh/only-export-components
@@ -142,15 +143,16 @@ export function ActionError({
   error: Error | null;
   title?: string;
 }) {
-  if (!error) return null;
-  const followUp = (error as Error & { followUp?: string }).followUp;
-  return (
-    <div className="action-error" role="alert">
-      <strong>{title}</strong>
-      <span>{error.message}</span>
-      {followUp && <small>{followUp}</small>}
-    </div>
-  );
+  const { showError } = useToasts();
+  const shownError = useRef<Error | null>(null);
+  useEffect(() => {
+    if (error && shownError.current !== error) {
+      shownError.current = error;
+      showError(title, error);
+    }
+    if (!error) shownError.current = null;
+  }, [error, showError, title]);
+  return null;
 }
 
 export function DialogFrame({

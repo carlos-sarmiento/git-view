@@ -128,6 +128,7 @@ function CommitDetails({
             <button
               type="button"
               aria-label="Copy commit SHA"
+              title="Copy commit SHA"
               onClick={() => void navigator.clipboard?.writeText(resolved.sha)}
             >
               <Copy size={13} />
