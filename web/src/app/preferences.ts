@@ -6,6 +6,7 @@ export type ChangeListMode = "tree" | "flat";
 export type Theme = "dark" | "light";
 export type RepositoryView = "list" | "cards";
 export type PaneLayoutKey = "changes" | "history" | "files";
+export const uiPreferencesVersion = 2;
 
 export interface PaneLayouts {
   changes: number[];
@@ -14,6 +15,7 @@ export interface PaneLayouts {
 }
 
 export interface SyncedUIPreferences {
+  version: number;
   theme: Theme;
   workspaceMode: WorkspaceMode;
   diffMode: DiffMode;
@@ -27,6 +29,7 @@ export interface SyncedUIPreferences {
 }
 
 export const defaultSyncedUIPreferences: SyncedUIPreferences = {
+  version: uiPreferencesVersion,
   theme: "dark",
   workspaceMode: "changes",
   diffMode: "split",
@@ -35,7 +38,7 @@ export const defaultSyncedUIPreferences: SyncedUIPreferences = {
   attentionFilter: "all",
   operationDrawerOpen: true,
   railCollapsed: false,
-  lineWrapping: false,
+  lineWrapping: true,
   paneLayouts: {
     changes: [25, 49, 26],
     history: [72, 28],
@@ -87,6 +90,7 @@ export function normalizeUIPreferences(
 ): SyncedUIPreferences {
   if (!value || typeof value !== "object" || Array.isArray(value)) return fallback;
   const candidate = value as Record<string, unknown>;
+  const currentVersion = candidate.version === uiPreferencesVersion;
   const paneLayouts =
     candidate.paneLayouts &&
     typeof candidate.paneLayouts === "object" &&
@@ -94,6 +98,7 @@ export function normalizeUIPreferences(
       ? (candidate.paneLayouts as Record<string, unknown>)
       : {};
   return {
+    version: uiPreferencesVersion,
     theme:
       candidate.theme === "dark" || candidate.theme === "light" ? candidate.theme : fallback.theme,
     workspaceMode:
@@ -125,8 +130,11 @@ export function normalizeUIPreferences(
       typeof candidate.railCollapsed === "boolean"
         ? candidate.railCollapsed
         : fallback.railCollapsed,
-    lineWrapping:
-      typeof candidate.lineWrapping === "boolean" ? candidate.lineWrapping : fallback.lineWrapping,
+    lineWrapping: currentVersion
+      ? typeof candidate.lineWrapping === "boolean"
+        ? candidate.lineWrapping
+        : fallback.lineWrapping
+      : true,
     paneLayouts: {
       changes: isValidPaneLayout("changes", paneLayouts.changes)
         ? [...paneLayouts.changes]

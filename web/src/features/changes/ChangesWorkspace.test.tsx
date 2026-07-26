@@ -14,6 +14,7 @@ beforeEach(() => {
   useUIStore.setState({
     selectedPath: "web/src/app/App.tsx",
     selectedBaseline: "staged",
+    lineWrapping: true,
     paneLayouts: {
       ...defaultSyncedUIPreferences.paneLayouts,
       changes: [25, 49, 26],
@@ -37,7 +38,9 @@ describe("ChangesWorkspace commit panel", () => {
     expect(commitPane).not.toBeNull();
     expect(container.querySelectorAll(".resize-handle")).toHaveLength(2);
 
-    const lineWrappingButton = await screen.findByRole("button", { name: "Enable line wrapping" });
+    const lineWrappingButton = await screen.findByRole("button", {
+      name: "Disable line wrapping",
+    });
     const listLayout = listPane?.getAttribute("style");
     const diffLayout = diffPane?.getAttribute("style");
     const commitLayout = commitPane?.getAttribute("style");
@@ -55,7 +58,7 @@ describe("ChangesWorkspace commit panel", () => {
     expect(container.querySelectorAll(".resize-handle")[1]).toHaveClass(
       "is-commit-panel-collapsed",
     );
-    expect(screen.getByRole("button", { name: "Enable line wrapping" })).toBe(lineWrappingButton);
+    expect(screen.getByRole("button", { name: "Disable line wrapping" })).toBe(lineWrappingButton);
 
     await user.click(
       screen.getByRole("button", {
@@ -67,6 +70,6 @@ describe("ChangesWorkspace commit panel", () => {
     expect(diffPane).toHaveAttribute("style", diffLayout ?? "");
     expect(diffPane).not.toHaveClass("is-commit-panel-collapsed");
     expect(commitPane).not.toHaveClass("is-commit-panel-collapsed");
-    expect(screen.getByRole("button", { name: "Enable line wrapping" })).toBe(lineWrappingButton);
+    expect(screen.getByRole("button", { name: "Disable line wrapping" })).toBe(lineWrappingButton);
   });
 });

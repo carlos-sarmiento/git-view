@@ -57,8 +57,9 @@ create_repository "${alpha}"
 printf 'base line\n' >"${alpha}/mixed.txt"
 printf 'watch baseline\n' >"${alpha}/watch.txt"
 printf 'discard baseline\n' >"${alpha}/discard-me.txt"
+printf 'short baseline\n' >"${alpha}/wrap-long.txt"
 printf '# Alpha Live\n' >"${alpha}/README.md"
-git -C "${alpha}" add -- README.md discard-me.txt mixed.txt watch.txt
+git -C "${alpha}" add -- README.md discard-me.txt mixed.txt watch.txt wrap-long.txt
 git -C "${alpha}" commit --quiet -m "Initial alpha fixture"
 git -C "${alpha}" worktree add --quiet -b linked-e2e "${runtime_dir}/root/alpha-linked"
 printf 'base line\nstaged line\n' >"${alpha}/mixed.txt"
@@ -66,6 +67,7 @@ git -C "${alpha}" add -- mixed.txt
 printf 'unstaged line\n' >>"${alpha}/mixed.txt"
 printf 'stage me during the browser test\n' >"${alpha}/stage-me.txt"
 printf 'discard this edit\n' >>"${alpha}/discard-me.txt"
+printf '%s\n' 'long-change: abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz' >"${alpha}/wrap-long.txt"
 
 beta="${runtime_dir}/root/beta-clean"
 create_repository "${beta}"

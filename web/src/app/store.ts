@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { AttentionFilter } from "../api/types";
-import { defaultSyncedUIPreferences, isValidPaneLayout } from "./preferences";
+import { defaultSyncedUIPreferences, isValidPaneLayout, uiPreferencesVersion } from "./preferences";
 import type {
   ChangeListMode,
   DiffMode,
@@ -48,6 +48,7 @@ interface UIState {
 
 export function syncedPreferencesFromState(state: UIState): SyncedUIPreferences {
   return {
+    version: uiPreferencesVersion,
     theme: state.theme,
     workspaceMode: state.workspaceMode,
     diffMode: state.diffMode,
@@ -100,6 +101,11 @@ export const useUIStore = create<UIState>()(
     }),
     {
       name: "gitviewer-ui-v1",
+      version: uiPreferencesVersion,
+      migrate: (persistedState, version) =>
+        version < uiPreferencesVersion
+          ? { ...(persistedState as UIState), lineWrapping: true }
+          : (persistedState as UIState),
       partialize: (state) => ({
         theme: state.theme,
         selectedRepositoryId: state.selectedRepositoryId,

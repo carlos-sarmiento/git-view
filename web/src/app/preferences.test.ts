@@ -5,6 +5,7 @@ describe("UI preference validation", () => {
   it("accepts known enums, booleans, and bounded pane layouts", () => {
     const normalized = normalizeUIPreferences(
       {
+        version: 2,
         theme: "light",
         workspaceMode: "history",
         diffMode: "inline",
@@ -60,7 +61,21 @@ describe("UI preference validation", () => {
     expect(normalized.theme).toBe("dark");
     expect(normalized.workspaceMode).toBe("changes");
     expect(normalized.attentionFilter).toBe("all");
-    expect(normalized.lineWrapping).toBe(false);
+    expect(normalized.lineWrapping).toBe(true);
     expect(normalized.paneLayouts).toEqual(defaultSyncedUIPreferences.paneLayouts);
+  });
+
+  it("migrates legacy no-wrap preferences to wrapped diffs", () => {
+    const legacy = normalizeUIPreferences(
+      { version: 1, lineWrapping: false },
+      defaultSyncedUIPreferences,
+    );
+    const current = normalizeUIPreferences(
+      { version: 2, lineWrapping: false },
+      defaultSyncedUIPreferences,
+    );
+
+    expect(legacy.lineWrapping).toBe(true);
+    expect(current.lineWrapping).toBe(false);
   });
 });

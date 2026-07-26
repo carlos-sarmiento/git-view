@@ -13,7 +13,7 @@ describe("DiffViewer", () => {
       selectedPath: "web/src/app/App.tsx",
       selectedBaseline: "unstaged",
       diffMode: "split",
-      lineWrapping: false,
+      lineWrapping: true,
     });
   });
 
@@ -29,11 +29,12 @@ describe("DiffViewer", () => {
     expect(screen.getByRole("button", { name: "Previous diff hunk" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Next diff hunk" })).toBeDisabled();
 
-    const wrap = screen.getByRole("button", { name: "Enable line wrapping" });
+    const wrap = screen.getByRole("button", { name: "Disable line wrapping" });
+    expect(document.querySelector(".diff-content")).toHaveClass("is-wrapped");
     await user.click(wrap);
-    expect(screen.getByRole("button", { name: "Disable line wrapping" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Enable line wrapping" })).toHaveAttribute(
       "aria-pressed",
-      "true",
+      "false",
     );
   });
 

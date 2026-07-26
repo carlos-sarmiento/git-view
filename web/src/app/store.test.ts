@@ -16,14 +16,14 @@ beforeEach(() => {
 
 describe("UI preference store", () => {
   it("retains synced preferences in the local startup fallback", () => {
-    useUIStore.getState().setLineWrapping(true);
+    useUIStore.getState().setLineWrapping(false);
     useUIStore.getState().setPaneLayout("files", [32, 68]);
 
     const persisted = JSON.parse(window.localStorage.getItem("gitviewer-ui-v1") ?? "{}") as {
       state?: Record<string, unknown>;
     };
     expect(persisted.state).toMatchObject({
-      lineWrapping: true,
+      lineWrapping: false,
       paneLayouts: { files: [32, 68] },
     });
   });

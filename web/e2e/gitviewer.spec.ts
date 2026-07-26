@@ -303,6 +303,32 @@ test("shows distinct staged and unstaged baselines for one mixed file", async ({
   await expect(page.locator(".diff-content")).toContainText("unstaged line");
 });
 
+test("wraps long diff lines by default", async ({ page }) => {
+  await openAlpha(page);
+
+  const unstaged = page.locator(".change-group.is-unstaged");
+  await unstaged.getByText("wrap-long.txt", { exact: true }).click();
+
+  const content = page.locator(".diff-content");
+  await expect(content).toHaveClass(/is-wrapped/);
+  await expect(page.getByRole("button", { name: "Disable line wrapping" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  const longLine = content.locator("code", { hasText: "long-change:" }).last();
+  await expect(longLine).toBeVisible();
+  expect(await longLine.evaluate((element) => getComputedStyle(element).whiteSpace)).toBe(
+    "pre-wrap",
+  );
+  expect(await longLine.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(
+    true,
+  );
+  expect(
+    await longLine.evaluate((element) => element.getBoundingClientRect().height),
+  ).toBeGreaterThan(30);
+});
+
 test("captures dashboard screenshot smoke checks at target sizes", async ({ page }, testInfo) => {
   for (const viewport of [
     { width: 1024, height: 768 },
