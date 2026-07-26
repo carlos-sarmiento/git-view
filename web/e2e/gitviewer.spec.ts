@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
 const webDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const projectDirectory = path.resolve(webDirectory, "..");
@@ -132,6 +132,33 @@ async function openRepository(page: Page, name: string): Promise<void> {
   await expect(page.locator(".repository-header").getByText(name, { exact: true })).toBeVisible();
 }
 
+async function splitActionGeometry(splitAction: Locator) {
+  return splitAction.evaluate((element) => {
+    const primary = element.querySelector<HTMLElement>(".split-action__primary");
+    const toggle = element.querySelector<HTMLElement>(".split-action__toggle");
+    const icon = toggle?.querySelector<SVGElement>("svg");
+
+    if (!primary || !toggle || !icon) throw new Error("Split action is incomplete");
+
+    const rect = (node: Element) => {
+      const bounds = node.getBoundingClientRect();
+      return {
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+      };
+    };
+
+    return {
+      group: rect(element),
+      primary: rect(primary),
+      toggle: rect(toggle),
+      icon: rect(icon),
+    };
+  });
+}
+
 function runGit(args: string[]): string {
   return runGitAt(alphaPath, args);
 }
@@ -202,6 +229,30 @@ test("discovers, searches, and opens a real repository", async ({ page, request 
     page.locator(".repository-header").getByText("alpha-live", { exact: true }),
   ).toBeVisible();
   await expect(page.getByText("Watching working tree and Git metadata")).toBeVisible();
+});
+
+test("keeps pull and sync split actions stable while their menus toggle", async ({ page }) => {
+  await openAlpha(page);
+
+  for (const action of ["Pull", "Sync"]) {
+    const toggle = page.getByRole("button", { name: `${action} options` });
+    const splitAction = toggle.locator("xpath=..");
+    const closedGeometry = await splitActionGeometry(splitAction);
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(splitAction.locator(".action-menu")).toBeVisible();
+    expect(await splitActionGeometry(splitAction)).toEqual(closedGeometry);
+
+    await toggle.focus();
+    await expect(toggle).toHaveCSS("box-shadow", /inset/);
+    expect(await splitActionGeometry(splitAction)).toEqual(closedGeometry);
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(splitAction.locator(".action-menu")).toHaveCount(0);
+    expect(await splitActionGeometry(splitAction)).toEqual(closedGeometry);
+  }
 });
 
 test("shows distinct staged and unstaged baselines for one mixed file", async ({ page }) => {

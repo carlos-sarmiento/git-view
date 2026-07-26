@@ -235,6 +235,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           <div className="split-action action-menu-anchor">
             <button
               type="button"
+              className="split-action__primary"
               aria-label={actionPending("pull") ? "Pulling repository" : "Pull"}
               title="Pull repository"
               disabled={operation.isPending}
@@ -249,6 +250,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             </button>
             <button
               type="button"
+              className="split-action__toggle"
               aria-label="Pull options"
               title="Pull options"
               disabled={operation.isPending}
@@ -306,10 +308,10 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                     : "Publish"}
             </span>
           </button>
-          <div className="split-action action-menu-anchor">
+          <div className="split-action split-action--emphasis action-menu-anchor">
             <button
               type="button"
-              className="action-emphasis"
+              className="split-action__primary"
               aria-label={actionPending("sync") ? "Syncing repository" : "Sync"}
               title="Sync repository"
               disabled={operation.isPending}
@@ -324,7 +326,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             </button>
             <button
               type="button"
-              className="action-emphasis"
+              className="split-action__toggle"
               aria-label="Sync options"
               title="Sync options"
               disabled={operation.isPending}
