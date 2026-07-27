@@ -21,9 +21,7 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
   const previewDiscard = usePreviewDiscard(repositoryId);
   const confirmDiscard = useConfirmDiscard(repositoryId);
   const [discardPreview, setDiscardPreview] = useState<DiscardPreview | null>(null);
-  const [commitPanelCollapsed, setCommitPanelCollapsed] = useState(
-    () => sessionStorage.getItem("gitviewer.commit-panel-collapsed") === "true",
-  );
+  const [commitPanelCollapsed, setCommitPanelCollapsed] = useState(true);
   const panelLayout = useSyncedPanelLayout("changes");
   const files = status?.files ?? [];
   const stagedCount = files.filter((file) => file.staged).length;
@@ -47,11 +45,6 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
   };
 
   const actionError = operation.error ?? previewDiscard.error ?? confirmDiscard.error;
-  const setCommitPanel = (collapsed: boolean) => {
-    setCommitPanelCollapsed(collapsed);
-    sessionStorage.setItem("gitviewer.commit-panel-collapsed", String(collapsed));
-  };
-
   return (
     <>
       <PanelGroup
@@ -106,8 +99,8 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
             stagedCount={stagedCount}
             publishedLikely={publishedLikely}
             collapsed={commitPanelCollapsed}
-            onCollapse={() => setCommitPanel(true)}
-            onExpand={() => setCommitPanel(false)}
+            onCollapse={() => setCommitPanelCollapsed(true)}
+            onExpand={() => setCommitPanelCollapsed(false)}
           />
         </Panel>
       </PanelGroup>

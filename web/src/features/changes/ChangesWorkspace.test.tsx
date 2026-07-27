@@ -10,7 +10,6 @@ import { ChangesWorkspace } from "./ChangesWorkspace";
 
 beforeEach(() => {
   vi.restoreAllMocks();
-  sessionStorage.clear();
   useUIStore.setState({
     selectedPath: "web/src/app/App.tsx",
     selectedBaseline: "staged",
@@ -26,7 +25,7 @@ beforeEach(() => {
 });
 
 describe("ChangesWorkspace commit panel", () => {
-  it("shrinks the commit pane to a right rail and gives its space to the diff", async () => {
+  it("starts as a right rail and can expand without replacing workspace panes", async () => {
     const user = userEvent.setup();
     const { container } = renderWithClient(<ChangesWorkspace repositoryId="gitviewer" />);
 
@@ -41,18 +40,13 @@ describe("ChangesWorkspace commit panel", () => {
     const lineWrappingButton = await screen.findByRole("button", {
       name: "Disable line wrapping",
     });
-    const listLayout = listPane?.getAttribute("style");
-    const diffLayout = diffPane?.getAttribute("style");
-    const commitLayout = commitPane?.getAttribute("style");
-
-    await user.click(screen.getByRole("button", { name: "Collapse create commit panel" }));
-
+    expect(
+      screen.getByRole("button", { name: "Expand create commit panel, 4 staged files" }),
+    ).toBeInTheDocument();
     expect(container.querySelector(".changes-list-pane")).toBe(listPane);
     expect(container.querySelector(".changes-diff-pane")).toBe(diffPane);
     expect(container.querySelector(".changes-commit-pane")).toBe(commitPane);
     expect(container.querySelectorAll(".resize-handle")).toHaveLength(2);
-    expect(listPane).toHaveAttribute("style", listLayout ?? "");
-    expect(commitPane).toHaveAttribute("style", commitLayout ?? "");
     expect(diffPane).toHaveClass("is-commit-panel-collapsed");
     expect(commitPane).toHaveClass("is-commit-panel-collapsed");
     expect(container.querySelectorAll(".resize-handle")[1]).toHaveClass(
@@ -67,9 +61,12 @@ describe("ChangesWorkspace commit panel", () => {
     );
     expect(screen.getByLabelText("Commit composer")).toBeInTheDocument();
     expect(container.querySelector(".changes-diff-pane")).toBe(diffPane);
-    expect(diffPane).toHaveAttribute("style", diffLayout ?? "");
     expect(diffPane).not.toHaveClass("is-commit-panel-collapsed");
     expect(commitPane).not.toHaveClass("is-commit-panel-collapsed");
     expect(screen.getByRole("button", { name: "Disable line wrapping" })).toBe(lineWrappingButton);
+
+    await user.click(screen.getByRole("button", { name: "Collapse create commit panel" }));
+    expect(diffPane).toHaveClass("is-commit-panel-collapsed");
+    expect(commitPane).toHaveClass("is-commit-panel-collapsed");
   });
 });

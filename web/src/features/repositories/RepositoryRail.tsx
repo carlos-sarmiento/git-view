@@ -180,8 +180,19 @@ export function RepositoryRailFilters({ value, onChange }: RepositoryRailFilters
   );
 }
 
+export function RepositoryUpdateAge({ updatedAt }: { updatedAt: number }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(Date.now()), 10_000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  return <>{updatedAt ? relativeTime(new Date(updatedAt).toISOString(), now) : "just now"}</>;
+}
+
 export function RepositoryRail() {
-  const { data: repositories = [], isLoading } = useRepositories();
+  const { data: repositories = [], isLoading, dataUpdatedAt } = useRepositories();
   const {
     selectedRepositoryId,
     selectRepository,
@@ -354,8 +365,7 @@ export function RepositoryRail() {
 
       <footer className="rail-footer">
         <span className="rail-freshness">
-          <span className="live-dot" /> Updated{" "}
-          {relativeTime(new Date(Date.now() - 20_000).toISOString())}
+          <span className="live-dot" /> Updated <RepositoryUpdateAge updatedAt={dataUpdatedAt} />
         </span>
         <IconButton
           icon={theme === "dark" ? Sun : Moon}

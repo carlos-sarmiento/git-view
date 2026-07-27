@@ -1,9 +1,11 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttentionFilter } from "../../api/types";
-import { RepositoryRailFilters } from "./RepositoryRail";
+import { RepositoryRailFilters, RepositoryUpdateAge } from "./RepositoryRail";
+
+afterEach(() => vi.useRealTimers());
 
 function FilterHarness({ initialValue = "all" }: { initialValue?: AttentionFilter }) {
   const [value, setValue] = useState<AttentionFilter>(initialValue);
@@ -79,5 +81,18 @@ describe("RepositoryRailFilters", () => {
 
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
+  });
+});
+
+describe("RepositoryUpdateAge", () => {
+  it("advances while repository data remains unchanged", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-27T12:00:20Z"));
+    const updatedAt = new Date("2026-07-27T12:00:00Z").getTime();
+    render(<RepositoryUpdateAge updatedAt={updatedAt} />);
+
+    expect(screen.getByText("20s ago")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(40_000));
+    expect(screen.getByText("1m ago")).toBeInTheDocument();
   });
 });
