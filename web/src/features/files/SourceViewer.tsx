@@ -1,8 +1,8 @@
 import { lazy, Suspense } from "react";
-import type { FileContent } from "../../api/types";
 import { Skeleton } from "../../design-system/primitives";
+import type { FileContent } from "../../api/types";
 
-const MonacoEditor = lazy(() => import("@monaco-editor/react"));
+const MonacoSourceEditor = lazy(() => import("./MonacoSourceEditor"));
 
 export function SourceViewer({ file, theme }: { file: FileContent; theme: "light" | "dark" }) {
   return (
@@ -15,24 +15,7 @@ export function SourceViewer({ file, theme }: { file: FileContent; theme: "light
         </div>
       }
     >
-      <MonacoEditor
-        path={file.path}
-        language={file.language}
-        value={file.content}
-        theme={theme === "dark" ? "vs-dark" : "light"}
-        options={{
-          readOnly: true,
-          minimap: { enabled: true },
-          fontFamily: "IBM Plex Mono",
-          fontSize: 15.5,
-          lineHeight: 24,
-          renderLineHighlight: "line",
-          scrollBeyondLastLine: false,
-          smoothScrolling: true,
-          automaticLayout: true,
-          padding: { top: 14, bottom: 14 },
-        }}
-      />
+      <MonacoSourceEditor file={file} theme={theme} />
     </Suspense>
   );
 }

@@ -383,6 +383,8 @@ test("browses repository files as a hierarchical tree", async ({ page }) => {
   const breadcrumbs = page.getByRole("navigation", { name: "File breadcrumbs" });
   await expect(breadcrumbs.locator("span")).toHaveCount(4);
   await expect(breadcrumbs).toContainText("App.tsx");
+  await expect(page.locator(".monaco-editor")).toBeVisible();
+  await expect(page.getByText("Loading...", { exact: true })).toHaveCount(0);
 
   await page.getByRole("button", { name: "History", exact: true }).click();
   await page.getByRole("button", { name: "Files", exact: true }).click();
