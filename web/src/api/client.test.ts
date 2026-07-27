@@ -255,6 +255,44 @@ describe("live API client", () => {
     ]);
   });
 
+  it("sorts directories before files lexicographically at every tree level", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          entries: [
+            { name: "z.txt", path: "z.txt", type: "file" },
+            {
+              name: "web",
+              path: "web",
+              type: "directory",
+              children: [
+                { name: "z.ts", path: "web/z.ts", type: "file" },
+                {
+                  name: "app",
+                  path: "web/app",
+                  type: "directory",
+                  children: [
+                    { name: "B.ts", path: "web/app/B.ts", type: "file" },
+                    { name: "A.ts", path: "web/app/A.ts", type: "file" },
+                  ],
+                },
+                { name: "alpha.ts", path: "web/alpha.ts", type: "file" },
+              ],
+            },
+            { name: "api", path: "api", type: "directory", children: [] },
+            { name: "A.txt", path: "A.txt", type: "file" },
+          ],
+        }),
+      ),
+    );
+
+    const tree = await api.tree("repo-1");
+    expect(tree.map((node) => node.name)).toEqual(["api", "web", "A.txt", "z.txt"]);
+    expect(tree[1]?.children?.map((node) => node.name)).toEqual(["app", "alpha.ts", "z.ts"]);
+    expect(tree[1]?.children?.[0]?.children?.map((node) => node.name)).toEqual(["A.ts", "B.ts"]);
+  });
+
   it("preserves history cursors and fetches live commit detail and file diff", async () => {
     const sha = "a".repeat(40);
     const fetchMock = vi

@@ -398,7 +398,18 @@ function normalizeStatus(raw: RawRepositoryStatus | RepositoryStatus): Repositor
 }
 
 function normalizeTree(raw: RawTreeListing | TreeNode[]): TreeNode[] {
-  if (Array.isArray(raw)) return raw;
+  const sortTree = (nodes: TreeNode[]): TreeNode[] =>
+    nodes
+      .map((node) => ({
+        ...node,
+        children: node.children ? sortTree(node.children) : undefined,
+      }))
+      .sort((left, right) => {
+        if (left.type !== right.type) return left.type === "directory" ? -1 : 1;
+        return left.name.localeCompare(right.name);
+      });
+
+  if (Array.isArray(raw)) return sortTree(raw);
 
   const nestedEntries = raw.entries.some(
     (entry) => entry.type === "directory" || Boolean(entry.children?.length),
@@ -413,7 +424,7 @@ function normalizeTree(raw: RawTreeListing | TreeNode[]): TreeNode[] {
         children:
           entry.type === "directory" ? normalizeNestedEntries(entry.children ?? []) : undefined,
       }));
-    return normalizeNestedEntries(raw.entries);
+    return sortTree(normalizeNestedEntries(raw.entries));
   }
 
   const roots: TreeNode[] = [];
@@ -457,15 +468,7 @@ function normalizeTree(raw: RawTreeListing | TreeNode[]): TreeNode[] {
     });
   }
 
-  const sortTree = (nodes: TreeNode[]) => {
-    nodes.sort((left, right) => {
-      if (left.type !== right.type) return left.type === "directory" ? -1 : 1;
-      return left.name.localeCompare(right.name);
-    });
-    nodes.forEach((node) => sortTree(node.children ?? []));
-  };
-  sortTree(roots);
-  return roots;
+  return sortTree(roots);
 }
 
 function languageForPath(path: string, mediaType?: string) {

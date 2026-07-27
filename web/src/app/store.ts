@@ -26,6 +26,7 @@ interface UIState {
   repositoryQuery: string;
   selectedPath: string | null;
   selectedBaseline: "staged" | "unstaged";
+  fileTreeExpandedPaths: Record<string, string[]>;
   operationDrawerOpen: boolean;
   railCollapsed: boolean;
   lineWrapping: boolean;
@@ -39,6 +40,7 @@ interface UIState {
   setAttentionFilter: (filter: AttentionFilter) => void;
   setRepositoryQuery: (query: string) => void;
   selectPath: (path: string | null, baseline?: "staged" | "unstaged") => void;
+  setFileTreeExpandedPaths: (repositoryId: string, paths: string[]) => void;
   setOperationDrawerOpen: (open: boolean) => void;
   setRailCollapsed: (collapsed: boolean) => void;
   setLineWrapping: (enabled: boolean) => void;
@@ -74,6 +76,7 @@ export const useUIStore = create<UIState>()(
       repositoryQuery: "",
       selectedPath: null,
       selectedBaseline: "unstaged",
+      fileTreeExpandedPaths: {},
       setTheme: (theme) => set({ theme }),
       selectRepository: (selectedRepositoryId) =>
         set({ selectedRepositoryId, selectedPath: null, workspaceMode: "changes" }),
@@ -87,6 +90,13 @@ export const useUIStore = create<UIState>()(
         set((state) => ({
           selectedPath,
           selectedBaseline: selectedBaseline ?? state.selectedBaseline,
+        })),
+      setFileTreeExpandedPaths: (repositoryId, paths) =>
+        set((state) => ({
+          fileTreeExpandedPaths: {
+            ...state.fileTreeExpandedPaths,
+            [repositoryId]: [...paths],
+          },
         })),
       setOperationDrawerOpen: (operationDrawerOpen) => set({ operationDrawerOpen }),
       setRailCollapsed: (railCollapsed) => set({ railCollapsed }),

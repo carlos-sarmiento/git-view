@@ -8,7 +8,7 @@ import {
   SplitSquareHorizontal,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { useFileContent, useRepositoryStatus, useRepositoryTree } from "../../api/queries";
 import type { TreeNode } from "../../api/types";
@@ -42,11 +42,6 @@ function fileCount(nodes: TreeNode[]): number {
   );
 }
 
-function ancestorPaths(path: string): string[] {
-  const parts = path.split("/");
-  return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/"));
-}
-
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
@@ -57,15 +52,24 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
   const treeQuery = useRepositoryTree(repositoryId);
   const { data: tree = [], isLoading: treeLoading, error: treeError } = treeQuery;
   const { data: status } = useRepositoryStatus(repositoryId);
-  const { theme, selectedPath, selectPath, setWorkspaceMode } = useUIStore();
+  const {
+    theme,
+    selectedPath,
+    selectPath,
+    setWorkspaceMode,
+    fileTreeExpandedPaths,
+    setFileTreeExpandedPaths,
+  } = useUIStore();
   const [query, setQuery] = useState("");
-  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
-  const initializedRepository = useRef<string | null>(null);
   const panelLayout = useSyncedPanelLayout("files");
   const filteredTree = useMemo(() => filterTree(tree, query), [tree, query]);
   const allDirectoryPaths = useMemo(() => directoryPaths(tree), [tree]);
   const totalFiles = useMemo(() => fileCount(tree), [tree]);
   const visibleFiles = useMemo(() => fileCount(filteredTree), [filteredTree]);
+  const expandedPaths = useMemo(
+    () => new Set(fileTreeExpandedPaths[repositoryId] ?? []),
+    [fileTreeExpandedPaths, repositoryId],
+  );
   const {
     data: file,
     isLoading: fileLoading,
@@ -74,30 +78,11 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
   const breadcrumbs = selectedPath?.split("/") ?? [];
   const selectedChange = status?.files.find((item) => item.path === selectedPath);
 
-  useEffect(() => {
-    if (treeLoading || initializedRepository.current === repositoryId) return;
-    setExpandedPaths(
-      new Set(tree.filter((node) => node.type === "directory").map((node) => node.path)),
-    );
-    initializedRepository.current = repositoryId;
-  }, [repositoryId, tree, treeLoading]);
-
-  useEffect(() => {
-    if (!selectedPath) return;
-    setExpandedPaths((current) => {
-      const next = new Set(current);
-      ancestorPaths(selectedPath).forEach((path) => next.add(path));
-      return next;
-    });
-  }, [selectedPath]);
-
   const toggleDirectory = (path: string) => {
-    setExpandedPaths((current) => {
-      const next = new Set(current);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
+    const next = new Set(expandedPaths);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    setFileTreeExpandedPaths(repositoryId, [...next]);
   };
 
   return (
@@ -121,13 +106,13 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
                   icon={ChevronsUpDown}
                   label="Expand all folders"
                   disabled={!allDirectoryPaths.length}
-                  onClick={() => setExpandedPaths(new Set(allDirectoryPaths))}
+                  onClick={() => setFileTreeExpandedPaths(repositoryId, allDirectoryPaths)}
                 />
                 <IconButton
                   icon={ChevronsDownUp}
                   label="Collapse all folders"
                   disabled={!allDirectoryPaths.length}
-                  onClick={() => setExpandedPaths(new Set())}
+                  onClick={() => setFileTreeExpandedPaths(repositoryId, [])}
                 />
               </div>
             </div>

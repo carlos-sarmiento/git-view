@@ -11,6 +11,7 @@ beforeEach(() => {
       history: [...defaultSyncedUIPreferences.paneLayouts.history],
       files: [...defaultSyncedUIPreferences.paneLayouts.files],
     },
+    fileTreeExpandedPaths: {},
   });
 });
 
@@ -35,5 +36,18 @@ describe("UI preference store", () => {
     useUIStore.setState({ repositoryQuery: "temporary", selectedPath: "README.md" });
     expect(syncedPreferencesFromState(useUIStore.getState())).not.toHaveProperty("repositoryQuery");
     expect(syncedPreferencesFromState(useUIStore.getState())).not.toHaveProperty("selectedPath");
+  });
+
+  it("keeps file explorer expansion in memory without persisting it", () => {
+    useUIStore.getState().setFileTreeExpandedPaths("repo-1", ["web", "web/src"]);
+
+    expect(useUIStore.getState().fileTreeExpandedPaths["repo-1"]).toEqual(["web", "web/src"]);
+    const persisted = JSON.parse(window.localStorage.getItem("gitviewer-ui-v1") ?? "{}") as {
+      state?: Record<string, unknown>;
+    };
+    expect(persisted.state).not.toHaveProperty("fileTreeExpandedPaths");
+    expect(syncedPreferencesFromState(useUIStore.getState())).not.toHaveProperty(
+      "fileTreeExpandedPaths",
+    );
   });
 });

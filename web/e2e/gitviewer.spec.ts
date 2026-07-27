@@ -356,10 +356,22 @@ test("browses repository files as a hierarchical tree", async ({ page }) => {
 
   const tree = page.getByRole("tree", { name: "Repository files" });
   await expect(tree).toBeVisible();
+  await expect(tree.locator(":scope > .tree-item > .tree-row .tree-row__label")).toHaveText([
+    "web",
+    "discard-me.txt",
+    "mixed.txt",
+    "README.md",
+    "stage-me.txt",
+    "watch.txt",
+    "wrap-long.txt",
+  ]);
   await expect(tree.getByRole("treeitem", { name: "web", exact: true })).toHaveAttribute(
     "aria-level",
     "1",
   );
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toHaveCount(0);
+
+  await tree.getByRole("treeitem", { name: "web", exact: true }).click();
   await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toHaveAttribute(
     "aria-level",
     "2",
@@ -371,6 +383,10 @@ test("browses repository files as a hierarchical tree", async ({ page }) => {
   const breadcrumbs = page.getByRole("navigation", { name: "File breadcrumbs" });
   await expect(breadcrumbs.locator("span")).toHaveCount(4);
   await expect(breadcrumbs).toContainText("App.tsx");
+
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await expect(tree.getByRole("treeitem", { name: "App.tsx", exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Collapse all folders" }).click();
   await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toHaveCount(0);
