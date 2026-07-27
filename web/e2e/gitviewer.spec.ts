@@ -334,12 +334,18 @@ test("shows complete content for untracked and deleted files", async ({ page }) 
 
   const unstaged = page.locator(".change-group.is-unstaged");
   await unstaged.getByText("stage-me.txt", { exact: true }).click();
+  await expect(page.getByRole("table", { name: "Single-sided file diff" })).toBeVisible();
+  await expect(page.locator(".split-diff__heading span")).toHaveCount(1);
   await expect(page.locator(".diff-cell--addition")).toHaveCount(3);
+  await expect(page.locator(".diff-cell--empty")).toHaveCount(0);
   await expect(page.locator(".diff-content")).toContainText("new first line");
   await expect(page.locator(".diff-content")).toContainText("new third line");
 
   await unstaged.getByText("deleted-full.txt", { exact: true }).click();
+  await expect(page.getByRole("table", { name: "Single-sided file diff" })).toBeVisible();
+  await expect(page.locator(".split-diff__heading span")).toHaveCount(1);
   await expect(page.locator(".diff-cell--deletion")).toHaveCount(3);
+  await expect(page.locator(".diff-cell--empty")).toHaveCount(0);
   await expect(page.locator(".diff-content")).toContainText("deleted first line");
   await expect(page.locator(".diff-content")).toContainText("deleted third line");
 });

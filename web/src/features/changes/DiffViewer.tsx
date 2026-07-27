@@ -36,11 +36,30 @@ function SplitDiff({
 }) {
   const oldLabel = diff.baseline === "staged" ? "HEAD" : "INDEX";
   const newLabel = diff.baseline === "staged" ? "INDEX" : "WORKING TREE";
+  const lines = diff.hunks.flatMap((hunk) => hunk.lines);
+  const singleSidedKind =
+    lines.length > 0 && lines.every((line) => line.kind === "addition")
+      ? "addition"
+      : lines.length > 0 && lines.every((line) => line.kind === "deletion")
+        ? "deletion"
+        : null;
+  const singleSidedLabel = singleSidedKind === "addition" ? newLabel : oldLabel;
+
   return (
-    <div className="split-diff" role="table" aria-label="Side-by-side file diff">
+    <div
+      className={cx("split-diff", singleSidedKind && "is-single-sided")}
+      role="table"
+      aria-label={singleSidedKind ? "Single-sided file diff" : "Side-by-side file diff"}
+    >
       <div className="split-diff__heading">
-        <span>{oldLabel}</span>
-        <span>{newLabel}</span>
+        {singleSidedKind ? (
+          <span>{singleSidedLabel}</span>
+        ) : (
+          <>
+            <span>{oldLabel}</span>
+            <span>{newLabel}</span>
+          </>
+        )}
       </div>
       {diff.hunks.map((hunk, hunkIndex) => (
         <section
@@ -51,28 +70,41 @@ function SplitDiff({
           }}
         >
           <h3>{hunk.header}</h3>
-          {buildSplitRows(hunk.lines).map((row, index) => (
-            <div className="split-diff__row" role="row" key={`${hunk.id}-${index}`}>
-              <span className="diff-line-number">{row.oldLine?.oldNumber ?? ""}</span>
-              <code
-                className={cx(
-                  row.oldLine?.kind === "deletion" && "diff-cell--deletion",
-                  !row.oldLine && "diff-cell--empty",
-                )}
-              >
-                {row.oldLine?.content ?? ""}
-              </code>
-              <span className="diff-line-number">{row.newLine?.newNumber ?? ""}</span>
-              <code
-                className={cx(
-                  row.newLine?.kind === "addition" && "diff-cell--addition",
-                  !row.newLine && "diff-cell--empty",
-                )}
-              >
-                {row.newLine?.content ?? ""}
-              </code>
-            </div>
-          ))}
+          {singleSidedKind
+            ? hunk.lines.map((line, index) => (
+                <div
+                  className="split-diff__row is-single-sided"
+                  role="row"
+                  key={`${hunk.id}-${index}`}
+                >
+                  <span className="diff-line-number">
+                    {singleSidedKind === "addition" ? line.newNumber : line.oldNumber}
+                  </span>
+                  <code className={`diff-cell--${singleSidedKind}`}>{line.content}</code>
+                </div>
+              ))
+            : buildSplitRows(hunk.lines).map((row, index) => (
+                <div className="split-diff__row" role="row" key={`${hunk.id}-${index}`}>
+                  <span className="diff-line-number">{row.oldLine?.oldNumber ?? ""}</span>
+                  <code
+                    className={cx(
+                      row.oldLine?.kind === "deletion" && "diff-cell--deletion",
+                      !row.oldLine && "diff-cell--empty",
+                    )}
+                  >
+                    {row.oldLine?.content ?? ""}
+                  </code>
+                  <span className="diff-line-number">{row.newLine?.newNumber ?? ""}</span>
+                  <code
+                    className={cx(
+                      row.newLine?.kind === "addition" && "diff-cell--addition",
+                      !row.newLine && "diff-cell--empty",
+                    )}
+                  >
+                    {row.newLine?.content ?? ""}
+                  </code>
+                </div>
+              ))}
         </section>
       ))}
     </div>

@@ -1993,6 +1993,9 @@ kbd {
   font-family: var(--font-mono);
   font-size: 11px;
 }
+.split-diff.is-single-sided {
+  min-width: 380px;
+}
 .split-diff__heading {
   position: sticky;
   top: 0;
@@ -2016,6 +2019,9 @@ kbd {
   display: grid;
   min-height: 21px;
   grid-template-columns: 38px minmax(320px, 1fr) 38px minmax(320px, 1fr);
+}
+.split-diff__row.is-single-sided {
+  grid-template-columns: 38px minmax(320px, 1fr);
 }
 .split-diff__row code {
   padding: 2px 8px;

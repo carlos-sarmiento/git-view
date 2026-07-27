@@ -88,4 +88,54 @@ describe("DiffViewer", () => {
     expect(combined).toHaveTextContent("<<<<<<< HEAD");
     expect(screen.queryByText("No textual changes")).not.toBeInTheDocument();
   });
+
+  it.each([
+    {
+      kind: "addition" as const,
+      baseline: "unstaged" as const,
+      oldNumber: undefined,
+      newNumber: 1,
+      visibleLabel: "WORKING TREE",
+      hiddenLabel: "INDEX",
+    },
+    {
+      kind: "deletion" as const,
+      baseline: "staged" as const,
+      oldNumber: 1,
+      newNumber: undefined,
+      visibleLabel: "HEAD",
+      hiddenLabel: "INDEX",
+    },
+  ])("uses one full-width column for a pure $kind diff", async (fixture) => {
+    useUIStore.setState({ selectedBaseline: fixture.baseline });
+    vi.spyOn(api, "diff").mockResolvedValue({
+      path: "web/src/app/App.tsx",
+      baseline: fixture.baseline,
+      binary: false,
+      truncated: false,
+      hunks: [
+        {
+          id: fixture.kind,
+          header: fixture.kind === "addition" ? "@@ -0,0 +1 @@" : "@@ -1 +0,0 @@",
+          lines: [
+            {
+              kind: fixture.kind,
+              oldNumber: fixture.oldNumber,
+              newNumber: fixture.newNumber,
+              content: `${fixture.kind} line`,
+            },
+          ],
+        },
+      ],
+    });
+    renderWithClient(<DiffViewer repositoryId="gitviewer" />);
+
+    const diff = await screen.findByRole("table", { name: "Single-sided file diff" });
+    const heading = diff.querySelector(".split-diff__heading");
+    expect(diff).toHaveClass("is-single-sided");
+    expect(diff.querySelector(".split-diff__row")).toHaveClass("is-single-sided");
+    expect(heading).toHaveTextContent(fixture.visibleLabel);
+    expect(heading).not.toHaveTextContent(fixture.hiddenLabel);
+    expect(diff.querySelector(".diff-cell--empty")).not.toBeInTheDocument();
+  });
 });
