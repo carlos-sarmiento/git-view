@@ -30,6 +30,7 @@ import {
 import { useUIStore } from "../../app/store";
 import { repositoryDisplayName } from "../../app/format";
 import { ActionError, DialogFrame, IconButton, Pill, cx } from "../../design-system/primitives";
+import { RepositorySwitcherDialog } from "./RepositorySwitcherDialog";
 
 export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
   const queryClient = useQueryClient();
@@ -46,6 +47,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
   const [branchDialogOpen, setBranchDialogOpen] = useState(false);
   const [publishDialogOpen, setPublishDialogOpen] = useState(false);
   const [metadataDialogOpen, setMetadataDialogOpen] = useState(false);
+  const [repositorySwitcherOpen, setRepositorySwitcherOpen] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
   const [branchSource, setBranchSource] = useState("");
   const [checkoutNewBranch, setCheckoutNewBranch] = useState(true);
@@ -130,9 +132,18 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             <GitFork size={16} aria-hidden="true" />
           </span>
           <div className="repository-header__name">
-            <strong>{repositoryDisplayName(repository)}</strong>
+            <button
+              type="button"
+              className="repository-header__title-trigger"
+              aria-label={`Switch repository, current ${repositoryDisplayName(repository)}`}
+              aria-haspopup="dialog"
+              aria-expanded={repositorySwitcherOpen}
+              onClick={() => setRepositorySwitcherOpen(true)}
+            >
+              <strong>{repositoryDisplayName(repository)}</strong>
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
             <div className="repository-header__path">
-              <span className="repository-header__path-label">Filesystem</span>
               <code title={filesystemPath}>{filesystemPath}</code>
               <span
                 className="repository-header__path-actions"
@@ -388,6 +399,14 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           />
         </nav>
       </header>
+
+      {repositorySwitcherOpen && (
+        <RepositorySwitcherDialog
+          open
+          currentRepositoryId={repositoryId}
+          onClose={() => setRepositorySwitcherOpen(false)}
+        />
+      )}
       <ActionError error={actionError} title={actionErrorTitle} />
 
       <DialogFrame

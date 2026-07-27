@@ -1124,6 +1124,31 @@ kbd {
   flex: 1;
   flex-direction: column;
 }
+.repository-header__title-trigger {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 2px 0;
+  color: var(--text-1);
+  text-align: left;
+  background: transparent;
+  border-radius: 3px;
+}
+.repository-header__title-trigger:hover,
+.repository-header__title-trigger:focus-visible,
+.repository-header__title-trigger[aria-expanded="true"] {
+  color: var(--accent-strong);
+  outline: 0;
+}
+.repository-header__title-trigger strong {
+  min-width: 0;
+}
+.repository-header__title-trigger svg {
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
 .repository-header__identity strong {
   overflow: hidden;
   color: var(--text-1);
@@ -1136,14 +1161,6 @@ kbd {
   align-items: center;
   gap: 5px;
   margin-top: 3px;
-}
-.repository-header__path-label {
-  flex: 0 0 auto;
-  color: var(--text-3);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 .repository-header__path code {
   flex: 0 1 auto;
@@ -3238,6 +3255,39 @@ kbd {
   width: min(960px, calc(100vw - 48px));
   max-height: min(860px, calc(100vh - 48px));
 }
+.dialog-frame.repository-switcher-dialog {
+  width: min(760px, calc(100vw - 48px));
+  overflow: visible;
+}
+.repository-switcher-dialog .dialog-frame__body {
+  gap: 0;
+  padding: 12px 14px 0;
+}
+.repository-switcher-search {
+  margin: 0 0 8px;
+}
+.repository-switcher-dialog .rail-filters {
+  padding-right: 0;
+  padding-left: 0;
+}
+.repository-switcher-list {
+  max-height: min(480px, calc(100vh - 280px));
+  padding: 8px 0 14px;
+}
+.repository-switcher-list .rail-repository {
+  min-height: 48px;
+  padding-right: 10px;
+  padding-left: 12px;
+}
+.repository-switcher-list .rail-repository__branch span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.repository-switcher-summary {
+  margin-right: auto;
+  color: var(--text-3);
+  font-size: 10px;
+}
 .discovery-dialog .dialog-frame__body {
   overflow-y: auto;
 }
@@ -3693,7 +3743,6 @@ kbd {
   .repository-header__identity {
     gap: 6px;
   }
-  .repository-header__path-label,
   .repository-header__copy-path span {
     display: none;
   }

@@ -1,12 +1,21 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
-import type { RepositoryDetail } from "../../api/types";
+import { mockPublicConfig } from "../../api/mock";
+import type { RepositoryDetail, RepositorySummary } from "../../api/types";
+import { useUIStore } from "../../app/store";
 import { renderWithClient } from "../../test/render";
 import { RepositoryHeader } from "./RepositoryHeader";
 
 afterEach(() => vi.restoreAllMocks());
+beforeEach(() =>
+  useUIStore.setState({
+    selectedRepositoryId: "new-repository",
+    repositoryQuery: "",
+    attentionFilter: "all",
+  }),
+);
 
 const repository: RepositoryDetail = {
   id: "new-repository",
@@ -27,7 +36,18 @@ const repository: RepositoryDetail = {
   commonGitDirectory: "/srv/projects/new-repository/.git",
 };
 
+const otherRepository: RepositorySummary = {
+  ...repository,
+  id: "other-repository",
+  name: "other-repository",
+  path: "/srv/projects/other-repository",
+  health: "dirty",
+  counts: { staged: 0, unstaged: 2, untracked: 0, conflicted: 0 },
+};
+
 function mockRepositoryQueries() {
+  vi.spyOn(api, "publicConfig").mockResolvedValue(mockPublicConfig);
+  vi.spyOn(api, "repositories").mockResolvedValue([repository, otherRepository]);
   vi.spyOn(api, "repository").mockResolvedValue(repository);
   vi.spyOn(api, "branches").mockResolvedValue({
     items: [
@@ -63,7 +83,7 @@ describe("RepositoryHeader publication", () => {
     renderWithClient(<RepositoryHeader repositoryId="new-repository" />);
 
     expect(await screen.findByText(repository.name, { exact: true })).toBeInTheDocument();
-    expect(await screen.findByText("Filesystem")).toBeInTheDocument();
+    expect(screen.queryByText("Filesystem")).not.toBeInTheDocument();
     expect(screen.getByTitle(repository.filesystemPath ?? repository.path)).toHaveTextContent(
       repository.filesystemPath ?? repository.path,
     );
@@ -77,6 +97,31 @@ describe("RepositoryHeader publication", () => {
     ).toBeInTheDocument();
     await user.click(copyPath);
     expect(writeText).toHaveBeenCalledWith(repository.filesystemPath);
+  });
+
+  it("opens a searchable repository switcher from the title", async () => {
+    mockRepositoryQueries();
+    const user = userEvent.setup();
+    renderWithClient(<RepositoryHeader repositoryId="new-repository" />);
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Switch repository, current new-repository",
+      }),
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "Switch repository" });
+    expect(within(dialog).getByRole("button", { name: "All" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    const search = within(dialog).getByRole("textbox", { name: "Search repositories" });
+    await user.type(search, "other");
+    expect(within(dialog).queryByText("new-repository", { exact: true })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: /other-repository/ }));
+
+    expect(useUIStore.getState().selectedRepositoryId).toBe("other-repository");
+    expect(screen.queryByRole("dialog", { name: "Switch repository" })).not.toBeInTheDocument();
   });
 
   it("shows an action-specific pending state and prevents duplicate actions", async () => {

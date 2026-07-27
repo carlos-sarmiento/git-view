@@ -255,6 +255,23 @@ test("keeps pull and sync split actions stable while their menus toggle", async 
   }
 });
 
+test("switches repositories from the top-bar title", async ({ page }) => {
+  await openAlpha(page);
+
+  const repositoryHeader = page.locator(".repository-header");
+  await expect(repositoryHeader.getByText("Filesystem", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Switch repository, current alpha-live" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Switch repository" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByRole("textbox", { name: "Search repositories" }).fill("beta-clean");
+  await dialog.getByRole("button", { name: /beta-clean/ }).click();
+
+  await expect(dialog).toHaveCount(0);
+  await expect(repositoryHeader.getByText("beta-clean", { exact: true })).toBeVisible();
+});
+
 test("starts the commit composer collapsed and expands it on demand", async ({ page }) => {
   await openAlpha(page);
 
