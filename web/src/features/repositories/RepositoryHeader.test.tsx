@@ -86,6 +86,9 @@ describe("RepositoryHeader publication", () => {
     expect(
       screen.queryByText(repository.filesystemPath ?? repository.path),
     ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Switch repository, current new-repository" }),
+    ).toHaveAttribute("title", repository.filesystemPath);
     const repositoryActions = screen.getByRole("group", { name: "Repository actions" });
     const copyPath = within(repositoryActions).getByRole("button", {
       name: "Copy repository filesystem path",

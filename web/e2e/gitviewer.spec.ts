@@ -264,6 +264,9 @@ test("switches repositories from the top-bar title", async ({ page }) => {
   const filesystemPath = alpha.filesystemPath ?? path.join(runtimeDirectory, "root", alpha.path);
   await expect(repositoryHeader.getByText(filesystemPath, { exact: true })).toHaveCount(0);
   await expect(
+    repositoryHeader.getByRole("button", { name: "Switch repository, current alpha-live" }),
+  ).toHaveAttribute("title", filesystemPath);
+  await expect(
     page
       .locator(".repository-rail .rail-repository")
       .filter({ hasText: "alpha-live" })

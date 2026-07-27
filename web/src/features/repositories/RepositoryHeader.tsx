@@ -137,6 +137,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                 type="button"
                 className="repository-header__title-trigger"
                 aria-label={`Switch repository, current ${repositoryDisplayName(repository)}`}
+                title={filesystemPath}
                 aria-haspopup="dialog"
                 aria-expanded={repositorySwitcherOpen}
                 onClick={() => setRepositorySwitcherOpen(true)}
