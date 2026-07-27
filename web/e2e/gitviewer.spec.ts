@@ -350,6 +350,34 @@ test("shows complete content for untracked and deleted files", async ({ page }) 
   await expect(page.locator(".diff-content")).toContainText("deleted third line");
 });
 
+test("browses repository files as a hierarchical tree", async ({ page }) => {
+  await openAlpha(page);
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+
+  const tree = page.getByRole("tree", { name: "Repository files" });
+  await expect(tree).toBeVisible();
+  await expect(tree.getByRole("treeitem", { name: "web", exact: true })).toHaveAttribute(
+    "aria-level",
+    "1",
+  );
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toHaveAttribute(
+    "aria-level",
+    "2",
+  );
+
+  await tree.getByRole("treeitem", { name: "src", exact: true }).click();
+  await tree.getByRole("treeitem", { name: "app", exact: true }).click();
+  await tree.getByRole("treeitem", { name: "App.tsx", exact: true }).click();
+  const breadcrumbs = page.getByRole("navigation", { name: "File breadcrumbs" });
+  await expect(breadcrumbs.locator("span")).toHaveCount(4);
+  await expect(breadcrumbs).toContainText("App.tsx");
+
+  await page.getByRole("button", { name: "Collapse all folders" }).click();
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Expand all folders" }).click();
+  await expect(tree.getByRole("treeitem", { name: "App.tsx", exact: true })).toBeVisible();
+});
+
 test("captures dashboard screenshot smoke checks at target sizes", async ({ page }, testInfo) => {
   for (const viewport of [
     { width: 1024, height: 768 },
@@ -803,7 +831,7 @@ test("captures light and dark visual smoke for primary and empty/error surfaces"
     await expect(page.locator(".history-list")).toBeVisible();
     await capture(`history-${theme}-1440x900`);
     await page.getByRole("button", { name: "Files", exact: true }).click();
-    await expect(page.getByRole("navigation", { name: "Repository files" })).toBeVisible();
+    await expect(page.getByRole("tree", { name: "Repository files" })).toBeVisible();
     await capture(`files-${theme}-1440x900`);
     const operationDrawer = page.getByRole("complementary", { name: "Git operation history" });
     const operationToggle = operationDrawer.getByRole("button").first();

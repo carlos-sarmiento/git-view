@@ -60,7 +60,9 @@ printf 'discard baseline\n' >"${alpha}/discard-me.txt"
 printf 'deleted first line\ndeleted second line\ndeleted third line\n' >"${alpha}/deleted-full.txt"
 printf 'short baseline\n' >"${alpha}/wrap-long.txt"
 printf '# Alpha Live\n' >"${alpha}/README.md"
-git -C "${alpha}" add -- README.md deleted-full.txt discard-me.txt mixed.txt watch.txt wrap-long.txt
+mkdir -p "${alpha}/web/src/app"
+printf 'export const appName = "GitViewer";\n' >"${alpha}/web/src/app/App.tsx"
+git -C "${alpha}" add -- README.md deleted-full.txt discard-me.txt mixed.txt watch.txt wrap-long.txt web/src/app/App.tsx
 git -C "${alpha}" commit --quiet -m "Initial alpha fixture"
 git -C "${alpha}" worktree add --quiet -b linked-e2e "${runtime_dir}/root/alpha-linked"
 printf 'base line\nstaged line\n' >"${alpha}/mixed.txt"

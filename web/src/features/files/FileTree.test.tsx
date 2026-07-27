@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { TreeNode } from "../../api/types";
 import { FileTree } from "./FileTree";
@@ -28,13 +29,50 @@ const tree: TreeNode[] = [
 ];
 
 describe("FileTree", () => {
-  it("compacts single-child directory chains and keeps files selectable", async () => {
+  it("renders each directory level and keeps files selectable", async () => {
     const onSelect = vi.fn();
     const user = userEvent.setup();
-    render(<FileTree nodes={tree} selectedPath={null} onSelect={onSelect} />);
+    function TreeHarness() {
+      const [expandedPaths, setExpandedPaths] = useState(new Set(["web"]));
+      return (
+        <FileTree
+          nodes={tree}
+          selectedPath={null}
+          onSelect={onSelect}
+          expandedPaths={expandedPaths}
+          onToggle={(path) =>
+            setExpandedPaths((current) => {
+              const next = new Set(current);
+              if (next.has(path)) next.delete(path);
+              else next.add(path);
+              return next;
+            })
+          }
+        />
+      );
+    }
+    render(<TreeHarness />);
 
-    expect(screen.getByText("web / src / app")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "App.tsx" }));
+    expect(screen.getByRole("treeitem", { name: "web" })).toHaveAttribute("aria-level", "1");
+    expect(screen.getByRole("treeitem", { name: "src" })).toHaveAttribute("aria-level", "2");
+    await user.click(screen.getByRole("treeitem", { name: "src" }));
+    await user.click(screen.getByRole("treeitem", { name: "app" }));
+    await user.click(screen.getByRole("treeitem", { name: "App.tsx" }));
     expect(onSelect).toHaveBeenCalledWith("web/src/app/App.tsx");
+  });
+
+  it("shows the entire hierarchy while search expansion is active", () => {
+    render(
+      <FileTree
+        nodes={tree}
+        selectedPath={null}
+        onSelect={vi.fn()}
+        expandedPaths={new Set()}
+        onToggle={vi.fn()}
+        expandAll
+      />,
+    );
+
+    expect(screen.getByRole("treeitem", { name: "App.tsx" })).toBeInTheDocument();
   });
 });

@@ -171,8 +171,10 @@ interface RawRepositoryStatus {
 interface RawTreeEntry {
   name: string;
   path: string;
-  kind: "file" | "directory" | "symlink" | "submodule";
+  kind?: "file" | "directory" | "symlink" | "submodule";
+  type?: "file" | "directory";
   status?: string;
+  children?: RawTreeEntry[];
 }
 
 interface RawTreeListing {
@@ -397,6 +399,22 @@ function normalizeStatus(raw: RawRepositoryStatus | RepositoryStatus): Repositor
 
 function normalizeTree(raw: RawTreeListing | TreeNode[]): TreeNode[] {
   if (Array.isArray(raw)) return raw;
+
+  const nestedEntries = raw.entries.some(
+    (entry) => entry.type === "directory" || Boolean(entry.children?.length),
+  );
+  if (nestedEntries) {
+    const normalizeNestedEntries = (entries: RawTreeEntry[]): TreeNode[] =>
+      entries.map((entry) => ({
+        name: entry.name,
+        path: entry.path,
+        type: entry.type === "directory" ? "directory" : "file",
+        status: entry.status && entry.status !== "unchanged" ? fileStatus(entry.status) : undefined,
+        children:
+          entry.type === "directory" ? normalizeNestedEntries(entry.children ?? []) : undefined,
+      }));
+    return normalizeNestedEntries(raw.entries);
+  }
 
   const roots: TreeNode[] = [];
   const directories = new Map<string, TreeNode>();

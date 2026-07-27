@@ -216,6 +216,45 @@ describe("live API client", () => {
     ]);
   });
 
+  it("preserves the nested tree returned by the live service", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          entries: [
+            {
+              name: "web",
+              path: "web",
+              type: "directory",
+              children: [
+                {
+                  name: "src",
+                  path: "web/src",
+                  type: "directory",
+                  children: [{ name: "App.tsx", path: "web/src/App.tsx", type: "file" }],
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+
+    await expect(api.tree("repo-1")).resolves.toMatchObject([
+      {
+        name: "web",
+        type: "directory",
+        children: [
+          {
+            name: "src",
+            type: "directory",
+            children: [{ name: "App.tsx", type: "file" }],
+          },
+        ],
+      },
+    ]);
+  });
+
   it("preserves history cursors and fetches live commit detail and file diff", async () => {
     const sha = "a".repeat(40);
     const fetchMock = vi

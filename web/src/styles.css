@@ -2741,19 +2741,51 @@ kbd {
 
 /* Files */
 .files-sidebar {
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .files-sidebar > header {
-  position: sticky;
-  top: 0;
   z-index: 4;
-  padding: 9px;
+  padding: 8px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
 }
-.files-sidebar > header > strong {
-  display: block;
-  margin: 0 3px 8px;
+.file-explorer-heading {
+  display: flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 1px 6px 4px;
+}
+.file-explorer-heading > span,
+.file-explorer-actions {
+  display: flex;
+  align-items: center;
+}
+.file-explorer-heading > span {
+  min-width: 0;
+  gap: 7px;
+}
+.file-explorer-heading > span > svg {
+  color: var(--accent);
+}
+.file-explorer-heading strong {
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.file-explorer-heading small {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+.file-explorer-actions {
+  gap: 1px;
+}
+.file-explorer-actions .icon-button {
+  width: 25px;
+  height: 25px;
 }
 .files-sidebar label {
   display: flex;
@@ -2773,8 +2805,27 @@ kbd {
   border: 0;
   outline: 0;
 }
+.files-sidebar label > button {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--text-3);
+  background: transparent;
+  border-radius: 3px;
+}
+.files-sidebar label > button:hover {
+  color: var(--text-1);
+  background: var(--surface-hover);
+}
 .file-tree {
-  padding: 5px;
+  flex: 1;
+  min-height: 0;
+  padding: 6px 5px 16px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 .file-tree-loading,
 .source-loading {
@@ -2803,11 +2854,13 @@ kbd {
 .tree-row {
   display: flex;
   width: 100%;
-  min-height: 34px;
+  min-height: 28px;
   align-items: center;
-  gap: 5px;
-  padding-right: 6px;
+  gap: 4px;
+  padding: 0 6px 0 4px;
   color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
   text-align: left;
   background: transparent;
   border-radius: 3px;
@@ -2819,20 +2872,47 @@ kbd {
 .tree-row.is-selected {
   color: var(--text-1);
   background: var(--surface-selected);
+  box-shadow: inset 2px 0 var(--accent);
 }
-.tree-row > span:nth-last-child(2) {
+.tree-row:focus-visible {
+  color: var(--text-1);
+  background: var(--surface-hover);
+  outline: 1px solid color-mix(in srgb, var(--accent) 65%, transparent);
+  outline-offset: -1px;
+}
+.tree-row__label {
   min-width: 0;
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tree-row > svg {
+.tree-row__chevron {
+  display: grid;
+  width: 14px;
+  height: 18px;
+  flex: 0 0 14px;
+  place-items: center;
+  color: var(--text-3);
+}
+.tree-row__icon {
   flex: 0 0 auto;
   color: var(--text-3);
 }
-.tree-indent {
-  width: 13px;
+.tree-row__icon.is-folder {
+  color: color-mix(in srgb, var(--accent) 72%, var(--text-2));
+}
+.tree-children {
+  margin-left: 11px;
+  padding-left: 4px;
+  border-left: 1px solid color-mix(in srgb, var(--line-strong) 62%, transparent);
+}
+.tree-change-dot {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 auto;
+  background: var(--warning);
+  border-radius: 50%;
 }
 .tree-row .file-status {
   width: 16px;
@@ -2853,6 +2933,12 @@ kbd {
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
 }
+.source-toolbar__identity {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
 .source-toolbar nav {
   display: flex;
   min-width: 0;
@@ -2860,6 +2946,12 @@ kbd {
   color: var(--text-3);
   font-family: var(--font-mono);
   font-size: 11px;
+}
+.source-toolbar__identity > small {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  text-transform: uppercase;
 }
 .source-toolbar nav span {
   overflow: hidden;
@@ -2871,12 +2963,13 @@ kbd {
   color: var(--line-strong);
   content: "/";
 }
-.source-toolbar > div {
+.source-toolbar__actions {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 4px;
 }
-.source-toolbar > div > button:first-child {
+.source-toolbar__actions > button:last-child {
   display: flex;
   min-height: 28px;
   align-items: center;
@@ -2887,9 +2980,13 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 4px;
 }
-.source-toolbar > div > button:first-child:hover {
+.source-toolbar__actions > button:last-child:hover:not(:disabled) {
   color: var(--text-1);
   background: var(--surface-hover);
+}
+.source-toolbar__actions > button:last-child:disabled {
+  color: var(--text-3);
+  opacity: 0.55;
 }
 .source-editor {
   flex: 1;
