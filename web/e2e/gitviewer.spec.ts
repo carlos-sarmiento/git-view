@@ -22,6 +22,7 @@ const mutationHeaders = { "X-GitViewer-Request": "mutation" };
 interface RepositorySummary {
   id: string;
   path: string;
+  filesystemPath?: string;
   alias?: string;
   group?: string;
   pinned?: boolean;
@@ -259,7 +260,18 @@ test("switches repositories from the top-bar title", async ({ page }) => {
   await openAlpha(page);
 
   const repositoryHeader = page.locator(".repository-header");
-  await expect(repositoryHeader.getByText("Filesystem", { exact: true })).toHaveCount(0);
+  const alpha = await alphaRepository(page.request);
+  const filesystemPath = alpha.filesystemPath ?? path.join(runtimeDirectory, "root", alpha.path);
+  await expect(repositoryHeader.getByText(filesystemPath, { exact: true })).toHaveCount(0);
+  await expect(
+    page
+      .locator(".repository-rail .rail-repository")
+      .filter({ hasText: "alpha-live" })
+      .getByText(filesystemPath, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    repositoryHeader.getByRole("button", { name: "Copy repository filesystem path" }),
+  ).toHaveAttribute("title", `Copy repository filesystem path: ${filesystemPath}`);
   await page.getByRole("button", { name: "Switch repository, current alpha-live" }).click();
 
   const dialog = page.getByRole("dialog", { name: "Switch repository" });

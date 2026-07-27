@@ -91,7 +91,8 @@ func TestAPIRealRepositoryLifecycleSecurityLimitsAndInvalidation(t *testing.T) {
 	summariesResponse := serve(t, handler, requestFor(t, http.MethodGet, "/api/v1/repositories", nil, apiHost, apiOrigin, false))
 	var summaries struct {
 		Repositories []struct {
-			Counts map[string]int `json:"counts"`
+			Counts         map[string]int `json:"counts"`
+			FilesystemPath string         `json:"filesystemPath"`
 		} `json:"repositories"`
 	}
 	decodeResponse(t, summariesResponse, &summaries)
@@ -103,6 +104,9 @@ func TestAPIRealRepositoryLifecycleSecurityLimitsAndInvalidation(t *testing.T) {
 	}
 	if _, legacy := summaries.Repositories[0].Counts["conflicts"]; legacy {
 		t.Fatalf("repository summary exposed legacy conflicts key: %+v", summaries.Repositories[0].Counts)
+	}
+	if summaries.Repositories[0].FilesystemPath != fixture.repoPath {
+		t.Fatalf("repository summary filesystem path=%q want=%q", summaries.Repositories[0].FilesystemPath, fixture.repoPath)
 	}
 	diffResponse := serve(t, handler, requestFor(t, http.MethodGet, "/api/v1/repositories/"+fixture.repo.ID+"/diff?path=tracked.txt&scope=unstaged", nil, apiHost, apiOrigin, false))
 	var diff gitservice.Diff

@@ -270,6 +270,12 @@ export function RepositoryRail() {
           {repository.pinned && <Pin size={11} aria-label="Pinned" />}
           {repositoryDisplayName(repository)}
         </span>
+        <code
+          className="rail-repository__path"
+          title={repository.filesystemPath ?? repository.path}
+        >
+          {repository.filesystemPath ?? repository.path}
+        </code>
         <span className="rail-repository__branch">
           <GitBranch size={11} />
           {repository.branch ?? repository.detachedSha ?? "Detached"}

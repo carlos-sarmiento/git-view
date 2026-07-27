@@ -1018,7 +1018,8 @@ func (s *Server) repositorySummary(ctx context.Context, stored repository.Reposi
 	relative, _ := filepath.Rel(root.Path, repo.WorktreePath)
 	response := map[string]any{
 		"id": repo.ID, "name": name, "alias": repo.Alias, "path": filepath.ToSlash(relative),
-		"rootName": root.Name, "group": stored.Group, "pinned": stored.Pinned,
+		"filesystemPath": repo.WorktreePath,
+		"rootName":       root.Name, "group": stored.Group, "pinned": stored.Pinned,
 		"branch": nil, "ahead": 0, "behind": 0, "health": "clean",
 		"counts":         map[string]int{"staged": 0, "unstaged": 0, "untracked": 0, "conflicted": 0},
 		"operationState": nil, "lastOperation": latestOperation, "lastActivity": repo.LastSeenAt, "stale": repo.Stale,

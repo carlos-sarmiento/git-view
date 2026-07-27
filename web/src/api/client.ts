@@ -338,6 +338,7 @@ function normalizeRepository(raw: RawRepository | RepositorySummary): Repository
     name: raw.displayName,
     alias: raw.alias,
     path: raw.canonicalWorktreePath ?? raw.relativePath ?? raw.displayName,
+    filesystemPath: raw.canonicalWorktreePath,
     rootName: raw.rootId,
     group: raw.group,
     pinned: raw.pinned,

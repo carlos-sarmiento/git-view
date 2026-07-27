@@ -25,6 +25,7 @@ export interface RepositorySummary {
   name: string;
   alias?: string;
   path: string;
+  filesystemPath?: string;
   rootName: string;
   group?: string;
   pinned: boolean;
@@ -46,7 +47,6 @@ export interface RepositorySummary {
 }
 
 export interface RepositoryDetail extends RepositorySummary {
-  filesystemPath?: string;
   gitDirectory: string;
   commonGitDirectory: string;
   worktreeLabel?: string;

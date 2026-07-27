@@ -76,24 +76,30 @@ describe("RepositoryHeader publication", () => {
     expect(screen.getByRole("option", { name: "origin" })).toBeInTheDocument();
   });
 
-  it("shows the filesystem path with a copy action", async () => {
+  it("keeps repository actions beside the name without showing the filesystem path", async () => {
     mockRepositoryQueries();
     const user = userEvent.setup();
     const writeText = vi.spyOn(navigator.clipboard, "writeText");
     renderWithClient(<RepositoryHeader repositoryId="new-repository" />);
 
     expect(await screen.findByText(repository.name, { exact: true })).toBeInTheDocument();
-    expect(screen.queryByText("Filesystem")).not.toBeInTheDocument();
-    expect(screen.getByTitle(repository.filesystemPath ?? repository.path)).toHaveTextContent(
-      repository.filesystemPath ?? repository.path,
-    );
-    const pathActions = screen.getByRole("group", { name: "Repository path actions" });
-    const copyPath = within(pathActions).getByRole("button", {
+    expect(
+      screen.queryByText(repository.filesystemPath ?? repository.path),
+    ).not.toBeInTheDocument();
+    const repositoryActions = screen.getByRole("group", { name: "Repository actions" });
+    const copyPath = within(repositoryActions).getByRole("button", {
       name: "Copy repository filesystem path",
     });
-    expect(within(pathActions).getByRole("button", { name: "Pin repository" })).toBeInTheDocument();
+    expect(copyPath).toHaveAttribute(
+      "title",
+      `Copy repository filesystem path: ${repository.filesystemPath}`,
+    );
+    expect(copyPath.querySelector(".lucide-copy")).toBeInTheDocument();
     expect(
-      within(pathActions).getByRole("button", { name: "Edit repository alias and group" }),
+      within(repositoryActions).getByRole("button", { name: "Pin repository" }),
+    ).toBeInTheDocument();
+    expect(
+      within(repositoryActions).getByRole("button", { name: "Edit repository alias and group" }),
     ).toBeInTheDocument();
     await user.click(copyPath);
     expect(writeText).toHaveBeenCalledWith(repository.filesystemPath);

@@ -1495,6 +1495,7 @@ components:
         - name
         - alias
         - path
+        - filesystemPath
         - rootName
         - group
         - pinned
@@ -1516,6 +1517,9 @@ components:
           type: string
         path:
           type: string
+        filesystemPath:
+          type: string
+          readOnly: true
         rootName:
           type: string
         group:

@@ -534,7 +534,7 @@ kbd {
   position: relative;
   display: flex;
   width: 100%;
-  min-height: 43px;
+  min-height: 58px;
   align-items: center;
   gap: 8px;
   margin: 1px 0;
@@ -593,6 +593,15 @@ kbd {
   color: var(--accent);
   fill: var(--accent);
 }
+.rail-repository__path {
+  display: block;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 9px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .rail-repository__branch {
   display: flex;
   align-items: center;
@@ -618,7 +627,7 @@ kbd {
 }
 .rail-repository-skeleton {
   display: block;
-  height: 42px;
+  height: 57px;
   margin: 2px;
   background: var(--surface-2);
   border-radius: 4px;
@@ -1124,6 +1133,12 @@ kbd {
   flex: 1;
   flex-direction: column;
 }
+.repository-header__title-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
 .repository-header__title-trigger {
   display: inline-flex;
   width: fit-content;
@@ -1155,23 +1170,7 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.repository-header__path {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 5px;
-  margin-top: 3px;
-}
-.repository-header__path code {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-2);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.repository-header__path-actions {
+.repository-header__identity-actions {
   display: inline-flex;
   min-height: 28px;
   flex: 0 0 auto;
@@ -1197,12 +1196,12 @@ kbd {
 .repository-header__copy-path:hover {
   background: var(--accent-muted);
 }
-.repository-header__path-action.icon-button {
+.repository-header__identity-action.icon-button {
   width: 24px;
   height: 24px;
   border-radius: 3px;
 }
-.repository-header__path-action.icon-button svg {
+.repository-header__identity-action.icon-button svg {
   width: 13px;
   height: 13px;
 }
@@ -3275,7 +3274,7 @@ kbd {
   padding: 8px 0 14px;
 }
 .repository-switcher-list .rail-repository {
-  min-height: 48px;
+  min-height: 60px;
   padding-right: 10px;
   padding-left: 12px;
 }
