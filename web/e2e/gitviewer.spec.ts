@@ -329,6 +329,21 @@ test("wraps long diff lines by default", async ({ page }) => {
   ).toBeGreaterThan(30);
 });
 
+test("shows complete content for untracked and deleted files", async ({ page }) => {
+  await openAlpha(page);
+
+  const unstaged = page.locator(".change-group.is-unstaged");
+  await unstaged.getByText("stage-me.txt", { exact: true }).click();
+  await expect(page.locator(".diff-cell--addition")).toHaveCount(3);
+  await expect(page.locator(".diff-content")).toContainText("new first line");
+  await expect(page.locator(".diff-content")).toContainText("new third line");
+
+  await unstaged.getByText("deleted-full.txt", { exact: true }).click();
+  await expect(page.locator(".diff-cell--deletion")).toHaveCount(3);
+  await expect(page.locator(".diff-content")).toContainText("deleted first line");
+  await expect(page.locator(".diff-content")).toContainText("deleted third line");
+});
+
 test("captures dashboard screenshot smoke checks at target sizes", async ({ page }, testInfo) => {
   for (const viewport of [
     { width: 1024, height: 768 },

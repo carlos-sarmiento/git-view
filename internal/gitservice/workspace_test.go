@@ -67,6 +67,59 @@ func TestExpandedDiffRaisesBoundsWithoutRemovingHardLimit(t *testing.T) {
 	}
 }
 
+func TestDiffShowsFullContentForNewAndDeletedFiles(t *testing.T) {
+	fixture := newServiceFixture(t)
+	const content = "first line\nsecond line\nthird line\n"
+	writeFixtureFile(t, fixture.repo.WorktreePath, "lifecycle.txt", content)
+
+	assertFullFileDiff(t, mustDiff(t, fixture, "lifecycle.txt", "unstaged"), "addition", []string{
+		"first line", "second line", "third line",
+	})
+	fixture.git("add", "--", "lifecycle.txt")
+	assertFullFileDiff(t, mustDiff(t, fixture, "lifecycle.txt", "staged"), "addition", []string{
+		"first line", "second line", "third line",
+	})
+	fixture.git("commit", "-m", "add lifecycle fixture")
+
+	if err := os.Remove(filepath.Join(fixture.repo.WorktreePath, "lifecycle.txt")); err != nil {
+		t.Fatal(err)
+	}
+	assertFullFileDiff(t, mustDiff(t, fixture, "lifecycle.txt", "unstaged"), "deletion", []string{
+		"first line", "second line", "third line",
+	})
+	fixture.git("add", "-u", "--", "lifecycle.txt")
+	assertFullFileDiff(t, mustDiff(t, fixture, "lifecycle.txt", "staged"), "deletion", []string{
+		"first line", "second line", "third line",
+	})
+}
+
+func mustDiff(t *testing.T, fixture *serviceFixture, path, baseline string) Diff {
+	t.Helper()
+	diff, err := fixture.service.Diff(context.Background(), fixture.repo, path, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return diff
+}
+
+func assertFullFileDiff(t *testing.T, diff Diff, kind string, content []string) {
+	t.Helper()
+	if diff.Binary || len(diff.Hunks) != 1 || len(diff.Hunks[0].Lines) != len(content) {
+		t.Fatalf("full file diff = %#v", diff)
+	}
+	for index, line := range diff.Hunks[0].Lines {
+		if line.Kind != kind || line.Content != content[index] {
+			t.Fatalf("line %d = %#v, want %s %q", index, line, kind, content[index])
+		}
+		if kind == "addition" && (line.NewNumber == nil || *line.NewNumber != index+1) {
+			t.Fatalf("new line number %d = %v", index, line.NewNumber)
+		}
+		if kind == "deletion" && (line.OldNumber == nil || *line.OldNumber != index+1) {
+			t.Fatalf("old line number %d = %v", index, line.OldNumber)
+		}
+	}
+}
+
 func findTreeNode(nodes []TreeNode, path string) *TreeNode {
 	for index := range nodes {
 		if nodes[index].Path == path {

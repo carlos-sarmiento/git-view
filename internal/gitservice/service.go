@@ -387,9 +387,99 @@ func (s Service) DiffWithOptions(ctx context.Context, repo repository.Repository
 		return Diff{}, err
 	}
 	diff := parseUnifiedDiff(path, baseline, result.Stdout)
-	diff.Truncated = result.StdoutTruncated
+	if len(diff.Hunks) == 0 && !diff.Binary {
+		fallback, ok, fallbackErr := s.fullFileDiffFallback(ctx, repo, path, baseline, options)
+		if fallbackErr != nil {
+			return Diff{}, fallbackErr
+		}
+		if ok {
+			diff = fallback
+		}
+	}
+	diff.Truncated = diff.Truncated || result.StdoutTruncated
 	applyDiffLineLimit(&diff, lineLimit)
 	return diff, nil
+}
+
+func (s Service) fullFileDiffFallback(ctx context.Context, repo repository.Repository, path, baseline string, options DiffOptions) (Diff, bool, error) {
+	status, err := s.Reader.Status(ctx, repo)
+	if err != nil {
+		return Diff{}, false, err
+	}
+	var change *repository.FileChange
+	for index := range status.Changes {
+		if status.Changes[index].Path == path {
+			change = &status.Changes[index]
+			break
+		}
+	}
+	if change == nil {
+		return Diff{}, false, nil
+	}
+
+	fileOptions := FileOptions{}
+	kind := ""
+	switch {
+	case baseline == "unstaged" && change.WorktreeStatus == repository.ChangeUntracked:
+		fileOptions.Source = "working-tree"
+		kind = "addition"
+	case baseline == "unstaged" && change.WorktreeStatus == repository.ChangeDeleted:
+		fileOptions.Source = "index"
+		kind = "deletion"
+	case baseline == "staged" && change.IndexStatus == repository.ChangeAdded:
+		fileOptions.Source = "index"
+		kind = "addition"
+	case baseline == "staged" && change.IndexStatus == repository.ChangeDeleted:
+		fileOptions.Source = "revision"
+		fileOptions.Revision = "HEAD"
+		kind = "deletion"
+	default:
+		return Diff{}, false, nil
+	}
+
+	reader := s
+	if options.Expanded {
+		limit := reader.MaximumFileBytes
+		if limit <= 0 {
+			limit = 2 << 20
+		}
+		reader.MaximumFileBytes = int64(expandedLimit(int(limit), 16<<20))
+	}
+	content, err := reader.FileWithOptions(ctx, repo, path, fileOptions)
+	if err != nil {
+		return Diff{}, false, err
+	}
+	return fullFileDiff(path, baseline, content, kind), true, nil
+}
+
+func fullFileDiff(path, baseline string, file FileContent, kind string) Diff {
+	diff := Diff{
+		Path: path, Baseline: baseline, Binary: file.Binary, Truncated: file.Truncated, Hunks: []Hunk{},
+	}
+	if file.Binary || file.Content == "" {
+		return diff
+	}
+	lines := strings.Split(file.Content, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) == 0 {
+		return diff
+	}
+	hunk := Hunk{ID: "hunk-1", Lines: make([]DiffLine, 0, len(lines))}
+	if kind == "addition" {
+		hunk.Header = fmt.Sprintf("@@ -0,0 +1,%d @@", len(lines))
+		for index, line := range lines {
+			hunk.Lines = append(hunk.Lines, DiffLine{NewNumber: intPointer(index + 1), Kind: kind, Content: line})
+		}
+	} else {
+		hunk.Header = fmt.Sprintf("@@ -1,%d +0,0 @@", len(lines))
+		for index, line := range lines {
+			hunk.Lines = append(hunk.Lines, DiffLine{OldNumber: intPointer(index + 1), Kind: kind, Content: line})
+		}
+	}
+	diff.Hunks = append(diff.Hunks, hunk)
+	return diff
 }
 
 func expandedLimit(limit, hardMaximum int) int {

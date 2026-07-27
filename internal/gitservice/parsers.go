@@ -45,14 +45,17 @@ func parseUnifiedDiff(path, baseline string, raw []byte) Diff {
 		switch {
 		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
 			entry.Kind = "addition"
+			entry.Content = strings.TrimPrefix(line, "+")
 			entry.NewNumber = intPointer(newLine)
 			newLine++
 		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
 			entry.Kind = "deletion"
+			entry.Content = strings.TrimPrefix(line, "-")
 			entry.OldNumber = intPointer(oldLine)
 			oldLine++
 		case strings.HasPrefix(line, " "):
 			entry.Kind = "context"
+			entry.Content = strings.TrimPrefix(line, " ")
 			entry.OldNumber = intPointer(oldLine)
 			entry.NewNumber = intPointer(newLine)
 			oldLine++

@@ -14,6 +14,15 @@ func TestParseUnifiedDiffTracksLineNumbers(t *testing.T) {
 	if got := diff.Hunks[0].Lines[1].NewNumber; got == nil || *got != 1 {
 		t.Fatalf("new number = %v", got)
 	}
+	if got := diff.Hunks[0].Lines[0].Content; got != "old" {
+		t.Fatalf("deleted content = %q", got)
+	}
+	if got := diff.Hunks[0].Lines[1].Content; got != "new" {
+		t.Fatalf("added content = %q", got)
+	}
+	if got := diff.Hunks[0].Lines[2].Content; got != "same" {
+		t.Fatalf("context content = %q", got)
+	}
 }
 
 func TestParseUnifiedDiffPreservesCombinedConflictHunks(t *testing.T) {
