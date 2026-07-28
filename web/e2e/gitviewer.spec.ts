@@ -185,6 +185,36 @@ async function operationState(
 
 test.describe.configure({ mode: "serial" });
 
+test("publishes installable Chrome app metadata and a service worker", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await expect(page.locator('link[rel="manifest"]')).toHaveAttribute(
+    "href",
+    "/manifest.webmanifest",
+  );
+
+  const manifestResponse = await request.get("/manifest.webmanifest");
+  expect(manifestResponse.ok()).toBeTruthy();
+  const manifest = (await manifestResponse.json()) as {
+    name: string;
+    display: string;
+    icons: Array<{ sizes: string }>;
+  };
+  expect(manifest.name).toBe("GitViewer");
+  expect(manifest.display).toBe("standalone");
+  expect(manifest.icons.map((icon) => icon.sizes)).toEqual(
+    expect.arrayContaining(["192x192", "512x512"]),
+  );
+
+  const serviceWorkerResponse = await request.get("/sw.js");
+  expect(serviceWorkerResponse.ok()).toBeTruthy();
+  await expect
+    .poll(() => page.evaluate(() => navigator.serviceWorker.getRegistration().then(Boolean)))
+    .toBe(true);
+});
+
 test("discovers, searches, and opens a real repository", async ({ page, request }) => {
   await expect.poll(async () => (await repositories(request)).length).toBeGreaterThanOrEqual(2);
   const diagnosticsResponse = await request.get("/api/v1/diagnostics");

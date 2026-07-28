@@ -8,6 +8,7 @@ import {
   GitBranch,
   Home,
   MoreHorizontal,
+  MonitorDown,
   Moon,
   Pin,
   Search,
@@ -19,6 +20,7 @@ import type { KeyboardEvent } from "react";
 import { useRepositories } from "../../api/queries";
 import type { AttentionFilter } from "../../api/types";
 import { relativeTime, repositoryDisplayName } from "../../app/format";
+import { useInstallableApp } from "../../app/install";
 import { useUIStore } from "../../app/store";
 import { GitViewerMark, IconButton, StatusPip, cx } from "../../design-system/primitives";
 import { filterRepositories, repositoryFilterOptions } from "./repositoryFilters";
@@ -193,6 +195,7 @@ export function RepositoryUpdateAge({ updatedAt }: { updatedAt: number }) {
 
 export function RepositoryRail() {
   const { data: repositories = [], isLoading, dataUpdatedAt } = useRepositories();
+  const { canInstall, install } = useInstallableApp();
   const {
     selectedRepositoryId,
     selectRepository,
@@ -242,6 +245,14 @@ export function RepositoryRail() {
           badge={repositories.filter((item) => item.health === "attention").length}
         />
         <div className="rail-spacer" />
+        {canInstall && (
+          <IconButton
+            className="install-app-button"
+            icon={MonitorDown}
+            label="Install GitViewer app"
+            onClick={() => void install()}
+          />
+        )}
         <IconButton
           icon={theme === "dark" ? Sun : Moon}
           label={`Use ${theme === "dark" ? "light" : "dark"} theme`}
@@ -373,6 +384,14 @@ export function RepositoryRail() {
         <span className="rail-freshness">
           <span className="live-dot" /> Updated <RepositoryUpdateAge updatedAt={dataUpdatedAt} />
         </span>
+        {canInstall && (
+          <IconButton
+            className="install-app-button"
+            icon={MonitorDown}
+            label="Install GitViewer app"
+            onClick={() => void install()}
+          />
+        )}
         <IconButton
           icon={theme === "dark" ? Sun : Moon}
           label={`Use ${theme === "dark" ? "light" : "dark"} theme`}
