@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GitViewer API
-  version: 0.3.0
+  version: 0.3.1
   license:
     name: Proprietary
     identifier: LicenseRef-Proprietary

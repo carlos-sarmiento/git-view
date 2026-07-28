@@ -79,6 +79,12 @@ func TestSetupCreatesConfigAndManagedUserService(t *testing.T) {
 	if !strings.Contains(string(unit), `Environment="PATH=`+filepath.Dir(binary)+`:/custom/bin:/usr/bin:/usr/local/bin:/bin"`) {
 		t.Fatalf("unit does not provide the binary and Git search path:\n%s", unit)
 	}
+	if !strings.Contains(string(unit), `Environment="SSH_AUTH_SOCK=%h/.ssh/ssh_auth_sock"`) {
+		t.Fatalf("unit does not provide the user's stable SSH agent socket:\n%s", unit)
+	}
+	if strings.Contains(string(unit), "NoNewPrivileges=") || strings.Contains(string(unit), "PrivateTmp=") {
+		t.Fatalf("unit unexpectedly isolates the service from the user's login context:\n%s", unit)
+	}
 	stateDirectory := filepath.Join(home, ".local", "state", "gitviewer")
 	if !strings.Contains(string(unit), "WorkingDirectory="+stateDirectory+"\n") {
 		t.Fatalf("unit does not use an unquoted working directory:\n%s", unit)

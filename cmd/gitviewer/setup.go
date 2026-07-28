@@ -192,12 +192,11 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=%s
 Environment=%s
+Environment="SSH_AUTH_SOCK=%%h/.ssh/ssh_auth_sock"
 ExecStart=%s --config %s
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20s
-NoNewPrivileges=true
-PrivateTmp=true
 
 [Install]
 WantedBy=default.target

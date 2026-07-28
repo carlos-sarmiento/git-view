@@ -6,12 +6,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/.local/state/gitviewer
+Environment="SSH_AUTH_SOCK=%h/.ssh/ssh_auth_sock"
 ExecStart=%h/.local/bin/gitviewer --config %h/.config/gitviewer/conf.yaml
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20s
-NoNewPrivileges=true
-PrivateTmp=true
 
 [Install]
 WantedBy=default.target

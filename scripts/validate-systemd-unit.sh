@@ -15,10 +15,13 @@ if grep -Eq '^(User|Group)=' "${unit}"; then
   exit 1
 fi
 grep -Fq 'WorkingDirectory=%h/.local/state/gitviewer' "${unit}"
+grep -Fq 'Environment="SSH_AUTH_SOCK=%h/.ssh/ssh_auth_sock"' "${unit}"
 grep -Fq 'ExecStart=%h/.local/bin/gitviewer --config %h/.config/gitviewer/conf.yaml' "${unit}"
 grep -Fq 'Restart=on-failure' "${unit}"
-grep -Fq 'NoNewPrivileges=true' "${unit}"
-grep -Fq 'PrivateTmp=true' "${unit}"
+if grep -Eq '^(NoNewPrivileges|PrivateTmp)=' "${unit}"; then
+  echo "User unit must share the user's normal login context" >&2
+  exit 1
+fi
 grep -Fq 'WantedBy=default.target' "${unit}"
 
 if ! command -v systemd-analyze >/dev/null 2>&1; then
