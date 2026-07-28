@@ -79,6 +79,10 @@ func TestSetupCreatesConfigAndManagedUserService(t *testing.T) {
 	if !strings.Contains(string(unit), `Environment="PATH=`+filepath.Dir(binary)+`:/custom/bin:/usr/bin:/usr/local/bin:/bin"`) {
 		t.Fatalf("unit does not provide the binary and Git search path:\n%s", unit)
 	}
+	stateDirectory := filepath.Join(home, ".local", "state", "gitviewer")
+	if !strings.Contains(string(unit), "WorkingDirectory="+stateDirectory+"\n") {
+		t.Fatalf("unit does not use an unquoted working directory:\n%s", unit)
+	}
 	wantCommands := []string{
 		"systemctl --user daemon-reload",
 		"systemctl --user enable --now gitviewer.service",
@@ -88,6 +92,21 @@ func TestSetupCreatesConfigAndManagedUserService(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "Created default configuration") {
 		t.Fatalf("setup output = %q", output.String())
+	}
+}
+
+func TestUserUnitEscapesWorkingDirectoryWithoutQuotes(t *testing.T) {
+	unit := string(userUnit(
+		"/opt/gitviewer/bin/gitviewer",
+		"/home/example/config.yaml",
+		"/home/example/state directory%shared",
+		"/usr/bin:/bin",
+	))
+	if !strings.Contains(unit, `WorkingDirectory=/home/example/state\x20directory%%shared`+"\n") {
+		t.Fatalf("unit does not escape the working directory as an unquoted token:\n%s", unit)
+	}
+	if strings.Contains(unit, `WorkingDirectory="`) {
+		t.Fatalf("unit still quotes the working directory:\n%s", unit)
 	}
 }
 

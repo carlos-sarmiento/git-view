@@ -117,17 +117,13 @@ func validate(raw rawConfig, access func(string, uint32) error) (Config, error) 
 
 	requireText("listen_address", raw.ListenAddress)
 	if raw.ListenAddress != "" {
-		host, port, err := net.SplitHostPort(raw.ListenAddress)
+		_, port, err := net.SplitHostPort(raw.ListenAddress)
 		if err != nil {
 			problems = append(problems, "listen_address must be a host:port listener")
 		} else {
 			number, numberErr := strconv.Atoi(port)
 			if numberErr != nil || number < 1 || number > 65535 {
 				problems = append(problems, "listen_address port must be between 1 and 65535")
-			}
-			ip := net.ParseIP(host)
-			if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
-				problems = append(problems, "listen_address must bind to loopback")
 			}
 		}
 	}

@@ -110,9 +110,10 @@ docker run --rm --network host \
   registry.example.invalid/gitviewer:latest
 ```
 
-GitViewer intentionally accepts only loopback listeners, so the testing command
-uses Linux host networking. The container stays fail-fast: it does not run
-`gitviewer setup`, create configuration implicitly, or install a service.
+The example configuration binds to loopback, so the testing command uses Linux
+host networking. Set `listen_address` explicitly when binding another interface.
+The container stays fail-fast: it does not run `gitviewer setup`, create
+configuration implicitly, or install a service.
 
 ## Configuration
 
@@ -183,10 +184,12 @@ UID, GID, home directory, fixed repository root, or fixed writable path.
 
 ## Reverse proxy
 
-Proxy an authenticated HTTPS origin to the configured loopback listener.
-Preserve `Host` and forward normal proxy headers. Do not add permissive CORS or
-expose the listener directly to an untrusted network; GitViewer intentionally
-does not implement application accounts or login.
+Proxy an authenticated HTTPS origin to the configured listener. Loopback remains
+the safest default, but non-loopback addresses are supported for container and
+private-network deployments. Preserve `Host` and forward normal proxy headers.
+Do not add permissive CORS or expose the listener directly to an untrusted
+network; GitViewer intentionally does not implement application accounts or
+login.
 
 A minimal Caddy example is provided at
 `packaging/reverse-proxy/Caddyfile.example`. Replace its placeholder basic-auth

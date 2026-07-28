@@ -116,8 +116,41 @@ func TestLoadRejectsRepositoryRootWithoutRuntimeWriteAccess(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsUnsafeOrInvalidListener(t *testing.T) {
-	for _, listener := range []string{"0.0.0.0:7410", "[::]:7410", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:http", "127.0.0.1"} {
+func TestLoadAcceptsNonLoopbackListener(t *testing.T) {
+	for _, test := range []struct {
+		listener string
+		yaml     string
+	}{
+		{listener: "0.0.0.0:7410", yaml: "0.0.0.0:7410"},
+		{listener: "[::]:7410", yaml: `"[::]:7410"`},
+		{listener: "192.0.2.10:7410", yaml: "192.0.2.10:7410"},
+		{listener: "gitviewer.internal:7410", yaml: "gitviewer.internal:7410"},
+	} {
+		t.Run(test.listener, func(t *testing.T) {
+			home := t.TempDir()
+			state := filepath.Join(home, "state")
+			root := filepath.Join(home, "repos")
+			_ = os.MkdirAll(state, 0o700)
+			_ = os.MkdirAll(root, 0o700)
+			t.Setenv("HOME", home)
+			path := filepath.Join(home, "config.yaml")
+			contents := strings.Replace(validYAML(state, root), "127.0.0.1:7410", test.yaml, 1)
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load() rejected listener %q: %v", test.listener, err)
+			}
+			if cfg.ListenAddress != test.listener {
+				t.Fatalf("ListenAddress = %q, want %q", cfg.ListenAddress, test.listener)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidListener(t *testing.T) {
+	for _, listener := range []string{"127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:http", "127.0.0.1"} {
 		t.Run(listener, func(t *testing.T) {
 			home := t.TempDir()
 			state := filepath.Join(home, "state")

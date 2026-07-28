@@ -201,7 +201,7 @@ PrivateTmp=true
 
 [Install]
 WantedBy=default.target
-`, managedUnitHeader, systemdQuote(stateDirectory), systemdQuote("PATH="+path), systemdQuote(executable), systemdQuote(configPath)))
+`, managedUnitHeader, systemdEscapeToken(stateDirectory), systemdQuote("PATH="+path), systemdQuote(executable), systemdQuote(configPath)))
 }
 
 func servicePath(executable, currentPath string) string {
@@ -231,6 +231,20 @@ func systemdQuote(value string) string {
 	value = strings.ReplaceAll(value, "\r", "\\r")
 	value = strings.ReplaceAll(value, "\t", "\\t")
 	return "\"" + value + "\""
+}
+
+func systemdEscapeToken(value string) string {
+	replacer := strings.NewReplacer(
+		"%", "%%",
+		"\\", "\\\\",
+		" ", "\\x20",
+		"\"", "\\x22",
+		"'", "\\x27",
+		"\n", "\\n",
+		"\r", "\\r",
+		"\t", "\\t",
+	)
+	return replacer.Replace(value)
 }
 
 func installManagedUnit(path string, contents []byte) error {
