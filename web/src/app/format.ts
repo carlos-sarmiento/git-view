@@ -1,7 +1,9 @@
 import type { FileStatus, RepositorySummary } from "../api/types";
 
 export function relativeTime(value: string, now = Date.now()) {
-  const seconds = Math.max(1, Math.round((now - new Date(value).getTime()) / 1000));
+  const deltaMs = now - new Date(value).getTime();
+  if (!Number.isFinite(deltaMs) || deltaMs < 1000) return "just now";
+  const seconds = Math.round(deltaMs / 1000);
   if (seconds < 60) return `${seconds}s ago`;
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) return `${minutes}m ago`;

@@ -39,6 +39,24 @@ describe("ToastProvider", () => {
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Error: remote unavailable"));
   });
 
+  it("does not crash when the clipboard API is unavailable (insecure context)", async () => {
+    const user = userEvent.setup();
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    try {
+      render(
+        <ToastProvider>
+          <RaiseError />
+        </ToastProvider>,
+      );
+      await user.click(screen.getByRole("button", { name: "Copy full error" }));
+      expect(screen.getByRole("button", { name: "Copy full error" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Copied" })).not.toBeInTheDocument();
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+    }
+  });
+
   it("runs an optional action and dismisses the notification", async () => {
     const user = userEvent.setup();
     const onAction = vi.fn();

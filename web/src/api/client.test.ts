@@ -167,10 +167,19 @@ describe("live API client", () => {
 
     await expect(api.operations(controller.signal)).resolves.toEqual([]);
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/operations?limit=30",
-      expect.objectContaining({ signal: controller.signal }),
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/operations?limit=30", expect.any(Object));
+    const forwardedSignal = (fetchMock.mock.calls[0]?.[1] as RequestInit).signal as AbortSignal;
+    expect(forwardedSignal.aborted).toBe(false);
+    controller.abort();
+    expect(forwardedSignal.aborted).toBe(true);
+  });
+
+  it("propagates a cancelled request instead of substituting mock data", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new DOMException("The operation was aborted", "AbortError")),
     );
+    await expect(api.operations()).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("falls back to the operation kind when displayCommand is null", async () => {

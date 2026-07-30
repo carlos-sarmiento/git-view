@@ -7,10 +7,10 @@ import {
   Rows3,
   WrapText,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MutableRefObject } from "react";
 import { useDiff, useRepositoryStatus } from "../../api/queries";
-import type { FileDiff } from "../../api/types";
+import type { DiffHunk, FileDiff } from "../../api/types";
 import { useUIStore } from "../../app/store";
 import {
   ButtonSpinner,
@@ -28,6 +28,27 @@ import {
   visibleDiffPatch,
 } from "./diffLayout";
 
+function InlineDiffLines({ hunk }: { hunk: DiffHunk }) {
+  return (
+    <>
+      {hunk.lines.map((line, index) => (
+        <div
+          className={cx("inline-diff__line", `is-${line.kind}`)}
+          role="row"
+          key={`${line.oldNumber}-${line.newNumber}-${index}`}
+        >
+          <span role="cell">{line.oldNumber ?? ""}</span>
+          <span role="cell">{line.newNumber ?? ""}</span>
+          <code role="cell">
+            {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
+            {line.content}
+          </code>
+        </div>
+      ))}
+    </>
+  );
+}
+
 function SplitDiff({
   diff,
   hunkRefs,
@@ -37,13 +58,17 @@ function SplitDiff({
 }) {
   const oldLabel = diff.baseline === "staged" ? "HEAD" : "INDEX";
   const newLabel = diff.baseline === "staged" ? "INDEX" : "WORKING TREE";
-  const lines = diff.hunks.flatMap((hunk) => hunk.lines);
-  const singleSidedKind =
-    lines.length > 0 && lines.every((line) => line.kind === "addition")
-      ? "addition"
-      : lines.length > 0 && lines.every((line) => line.kind === "deletion")
-        ? "deletion"
-        : null;
+  const singleSidedKind = useMemo(() => {
+    const lines = diff.hunks.flatMap((hunk) => hunk.lines);
+    if (lines.length === 0) return null;
+    if (lines.every((line) => line.kind === "addition")) return "addition";
+    if (lines.every((line) => line.kind === "deletion")) return "deletion";
+    return null;
+  }, [diff.hunks]);
+  const splitRowsByHunk = useMemo(
+    () => diff.hunks.map((hunk) => buildSplitRows(hunk.lines)),
+    [diff.hunks],
+  );
   const singleSidedLabel = singleSidedKind === "addition" ? newLabel : oldLabel;
 
   return (
@@ -52,19 +77,20 @@ function SplitDiff({
       role="table"
       aria-label={singleSidedKind ? "Single-sided file diff" : "Side-by-side file diff"}
     >
-      <div className="split-diff__heading">
+      <div className="split-diff__heading" role="row">
         {singleSidedKind ? (
-          <span>{singleSidedLabel}</span>
+          <span role="columnheader">{singleSidedLabel}</span>
         ) : (
           <>
-            <span>{oldLabel}</span>
-            <span>{newLabel}</span>
+            <span role="columnheader">{oldLabel}</span>
+            <span role="columnheader">{newLabel}</span>
           </>
         )}
       </div>
       {diff.hunks.map((hunk, hunkIndex) => (
         <section
           className="split-diff__hunk"
+          role="rowgroup"
           key={hunk.id}
           ref={(element) => {
             hunkRefs.current[hunkIndex] = element;
@@ -78,16 +104,21 @@ function SplitDiff({
                   role="row"
                   key={`${hunk.id}-${index}`}
                 >
-                  <span className="diff-line-number">
+                  <span className="diff-line-number" role="cell">
                     {singleSidedKind === "addition" ? line.newNumber : line.oldNumber}
                   </span>
-                  <code className={`diff-cell--${singleSidedKind}`}>{line.content}</code>
+                  <code role="cell" className={`diff-cell--${singleSidedKind}`}>
+                    {line.content}
+                  </code>
                 </div>
               ))
-            : buildSplitRows(hunk.lines).map((row, index) => (
+            : splitRowsByHunk[hunkIndex].map((row, index) => (
                 <div className="split-diff__row" role="row" key={`${hunk.id}-${index}`}>
-                  <span className="diff-line-number">{row.oldLine?.oldNumber ?? ""}</span>
+                  <span className="diff-line-number" role="cell">
+                    {row.oldLine?.oldNumber ?? ""}
+                  </span>
                   <code
+                    role="cell"
                     className={cx(
                       row.oldLine?.kind === "deletion" && "diff-cell--deletion",
                       !row.oldLine && "diff-cell--empty",
@@ -95,8 +126,11 @@ function SplitDiff({
                   >
                     {row.oldLine?.content ?? ""}
                   </code>
-                  <span className="diff-line-number">{row.newLine?.newNumber ?? ""}</span>
+                  <span className="diff-line-number" role="cell">
+                    {row.newLine?.newNumber ?? ""}
+                  </span>
                   <code
+                    role="cell"
                     className={cx(
                       row.newLine?.kind === "addition" && "diff-cell--addition",
                       !row.newLine && "diff-cell--empty",
@@ -123,24 +157,45 @@ function CombinedDiff({
     <div className="combined-diff" role="table" aria-label="Combined conflict diff">
       {diff.hunks.map((hunk, hunkIndex) => {
         const parentCount = combinedDiffParentCount(hunk.header);
-        if (!parentCount) return null;
+        // A "combined" file can still contain ordinary (non-conflict) hunks.
+        // Render those with the normal inline renderer instead of dropping
+        // them, and always register the hunk ref so prev/next navigation and
+        // the position indicator stay aligned with every hunk.
+        if (!parentCount) {
+          return (
+            <section
+              className="combined-diff__hunk combined-diff__hunk--plain inline-diff"
+              role="rowgroup"
+              key={hunk.id}
+              ref={(element) => {
+                hunkRefs.current[hunkIndex] = element;
+              }}
+            >
+              <h3>{hunk.header}</h3>
+              <InlineDiffLines hunk={hunk} />
+            </section>
+          );
+        }
         const gridStyle = {
           "--combined-columns": parentCount,
         } as CSSProperties;
         return (
           <section
             className="combined-diff__hunk"
+            role="rowgroup"
             key={hunk.id}
             ref={(element) => {
               hunkRefs.current[hunkIndex] = element;
             }}
           >
             <h3>{hunk.header}</h3>
-            <div className="combined-diff__heading" style={gridStyle}>
+            <div className="combined-diff__heading" style={gridStyle} role="row">
               {Array.from({ length: parentCount }, (_, index) => (
-                <span key={index}>P{index + 1}</span>
+                <span role="columnheader" key={index}>
+                  P{index + 1}
+                </span>
               ))}
-              <span>Combined result</span>
+              <span role="columnheader">Combined result</span>
             </div>
             {hunk.lines.map((line, lineIndex) => {
               const combined = splitCombinedDiffLine(line, parentCount);
@@ -158,6 +213,7 @@ function CombinedDiff({
                         marker === "+" && "is-addition",
                         marker === "-" && "is-deletion",
                       )}
+                      role="cell"
                       aria-label={`Parent ${markerIndex + 1}: ${
                         marker === "+" ? "added" : marker === "-" ? "removed" : "unchanged"
                       }`}
@@ -168,7 +224,7 @@ function CombinedDiff({
                   ))}
                   {combined.markers.length === 0 &&
                     Array.from({ length: parentCount }, (_, index) => (
-                      <span className="combined-diff__marker" key={index}>
+                      <span className="combined-diff__marker" role="cell" key={index}>
                         ·
                       </span>
                     ))}
@@ -189,6 +245,7 @@ export function DiffViewer({ repositoryId }: { repositoryId: string }) {
   const [activeHunk, setActiveHunk] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const hunkRefs = useRef<Array<HTMLElement | null>>([]);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const {
     data: queriedDiff,
     isLoading,
@@ -199,12 +256,40 @@ export function DiffViewer({ repositoryId }: { repositoryId: string }) {
   const diff = queriedDiff?.path === selectedPath ? queriedDiff : undefined;
   const selectedChange = status?.files.find((file) => file.path === selectedPath);
   const combined = diff ? hasCombinedDiff(diff) : false;
+  const hunkCount = diff?.hunks.length ?? 0;
 
   useEffect(() => {
     setActiveHunk(0);
     setExpanded(false);
     hunkRefs.current = [];
   }, [selectedPath, selectedBaseline]);
+
+  // Keep the "hunk X / N" indicator (and prev/next disabled state) in sync when
+  // the user scrolls manually, not just when the nav buttons are pressed.
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root || hunkCount === 0 || typeof IntersectionObserver === "undefined") return;
+    const sections = hunkRefs.current;
+    const visible = new Set<number>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const index = sections.indexOf(entry.target as HTMLElement);
+          if (index === -1) continue;
+          if (entry.isIntersecting) visible.add(index);
+          else visible.delete(index);
+        }
+        if (visible.size === 0) return;
+        const topIndex = Math.min(...visible);
+        setActiveHunk((current) => (current === topIndex ? current : topIndex));
+      },
+      { root, rootMargin: "0px 0px -70% 0px" },
+    );
+    for (const section of sections) {
+      if (section) observer.observe(section);
+    }
+    return () => observer.disconnect();
+  }, [diff, diffMode, combined, hunkCount]);
 
   const goToHunk = (index: number) => {
     if (!diff || index < 0 || index >= diff.hunks.length) return;
@@ -321,7 +406,7 @@ export function DiffViewer({ repositoryId }: { repositoryId: string }) {
           </div>
         </div>
       )}
-      <div className={cx("diff-content", lineWrapping && "is-wrapped")}>
+      <div className={cx("diff-content", lineWrapping && "is-wrapped")} ref={scrollRef}>
         {diff.hunks.length === 0 ? (
           <EmptyState
             icon={FileDiffIcon}
@@ -351,20 +436,7 @@ export function DiffViewer({ repositoryId }: { repositoryId: string }) {
                 }}
               >
                 <h3>{hunk.header}</h3>
-                {hunk.lines.map((line, index) => (
-                  <div
-                    className={cx("inline-diff__line", `is-${line.kind}`)}
-                    role="row"
-                    key={`${line.oldNumber}-${line.newNumber}-${index}`}
-                  >
-                    <span>{line.oldNumber ?? ""}</span>
-                    <span>{line.newNumber ?? ""}</span>
-                    <code>
-                      {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
-                      {line.content}
-                    </code>
-                  </div>
-                ))}
+                <InlineDiffLines hunk={hunk} />
               </section>
             ))}
           </div>

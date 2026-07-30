@@ -14,7 +14,6 @@ import {
   Moon,
   Pin,
   Search,
-  Settings2,
   Sun,
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -465,7 +464,6 @@ export function RepositoryRail() {
           label={`Use ${theme === "dark" ? "light" : "dark"} theme`}
           onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
         />
-        <IconButton icon={Settings2} label="Preferences" />
       </footer>
     </aside>
   );

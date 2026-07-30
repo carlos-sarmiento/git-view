@@ -50,6 +50,19 @@ interface UIState {
   applySyncedPreferences: (preferences: SyncedUIPreferences) => void;
 }
 
+function sanitizePaneLayouts(value: unknown, fallback: PaneLayouts): PaneLayouts {
+  const candidate = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return {
+    changes: isValidPaneLayout("changes", candidate.changes)
+      ? [...candidate.changes]
+      : [...fallback.changes],
+    history: isValidPaneLayout("history", candidate.history)
+      ? [...candidate.history]
+      : [...fallback.history],
+    files: isValidPaneLayout("files", candidate.files) ? [...candidate.files] : [...fallback.files],
+  };
+}
+
 export function syncedPreferencesFromState(state: UIState): SyncedUIPreferences {
   return {
     version: uiPreferencesVersion,
@@ -120,6 +133,17 @@ export const useUIStore = create<UIState>()(
         version < uiPreferencesVersion
           ? { ...(persistedState as UIState), lineWrapping: true }
           : (persistedState as UIState),
+      // Persisted pane layouts bypass setPaneLayout's validation, so re-validate
+      // them here (via the shared isValidPaneLayout) as normalizeUIPreferences
+      // does for server-synced values; a tampered/drifted layout falls back.
+      merge: (persistedState, currentState) => {
+        const persisted = persistedState as Partial<UIState> | undefined;
+        return {
+          ...currentState,
+          ...persisted,
+          paneLayouts: sanitizePaneLayouts(persisted?.paneLayouts, currentState.paneLayouts),
+        };
+      },
       partialize: (state) => ({
         theme: state.theme,
         selectedRepositoryId: state.selectedRepositoryId,

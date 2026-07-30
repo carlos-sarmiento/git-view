@@ -59,31 +59,62 @@ export class ApiError extends Error {
   }
 }
 
+const requestTimeoutMs = 30_000;
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { name?: string }).name === "AbortError"
+  );
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const isMutation = Boolean(init?.method && init.method.toUpperCase() !== "GET");
-  const response = await fetch(path, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(isMutation ? { "X-GitViewer-Request": "mutation" } : {}),
-      ...init?.headers,
-    },
-  });
+  const hasBody = init?.body != null;
 
-  if (!response.ok) {
-    const raw = await response.text();
-    let problem: ProblemResponse = {};
-    try {
-      problem = JSON.parse(raw) as ProblemResponse;
-    } catch {
-      problem = { detail: raw };
-    }
-    const detail = problem.detail || problem.gitFailure?.summary || response.statusText;
-    throw new ApiError(detail, response.status, detail, problem.gitFailure?.followUp);
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () => controller.abort(new DOMException("Request timed out", "AbortError")),
+    requestTimeoutMs,
+  );
+  (timeout as { unref?: () => void }).unref?.();
+  if (init?.signal) {
+    if (init.signal.aborted) controller.abort(init.signal.reason);
+    else
+      init.signal.addEventListener("abort", () => controller.abort(init.signal?.reason), {
+        once: true,
+      });
   }
 
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  try {
+    const response = await fetch(path, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        ...(hasBody ? { "Content-Type": "application/json" } : {}),
+        ...(isMutation ? { "X-GitViewer-Request": "mutation" } : {}),
+        ...init?.headers,
+      },
+    });
+
+    if (!response.ok) {
+      const raw = await response.text();
+      let problem: ProblemResponse = {};
+      try {
+        problem = JSON.parse(raw) as ProblemResponse;
+      } catch {
+        problem = { detail: raw };
+      }
+      const detail = problem.detail || problem.gitFailure?.summary || response.statusText;
+      throw new ApiError(detail, response.status, detail, problem.gitFailure?.followUp);
+    }
+
+    if (response.status === 204) return undefined as T;
+    return (await response.json()) as T;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function withFallback<T>(live: () => Promise<T>, mock: () => T | Promise<T>): Promise<T> {
@@ -91,6 +122,9 @@ async function withFallback<T>(live: () => Promise<T>, mock: () => T | Promise<T
   try {
     return await live();
   } catch (error) {
+    // A cancelled request (unmount, superseded refetch) is not a live-API
+    // failure, so it must propagate instead of injecting mock data.
+    if (isAbortError(error)) throw error;
     if (apiMode !== "auto") throw error;
     return mock();
   }
@@ -104,6 +138,7 @@ async function withMutationFallback<T>(
   try {
     return await live();
   } catch (error) {
+    if (isAbortError(error)) throw error;
     if (apiMode === "auto" && !(error instanceof ApiError)) return mock();
     throw error;
   }
@@ -335,6 +370,14 @@ function repositoryHealth(raw: RawRepository): RepositorySummary["health"] {
   return "clean";
 }
 
+// The normalize* helpers accept either the raw wire payload or an
+// already-normalized value and are idempotent: passing a normalized value back
+// through returns it unchanged (the SSE operation path relies on this). Each
+// guard below detects the normalized shape by a field that is exclusive to it
+// and absent from the raw shape. This duck-typing is correct for the current
+// contract; a raw payload that ever gained one of these fields would be
+// misclassified. A protocol-level discriminator would remove the hazard but is
+// unwarranted while the backend and frontend ship together.
 function normalizeRepository(raw: RawRepository | RepositorySummary): RepositorySummary {
   if ("name" in raw) return raw;
   return {
@@ -986,7 +1029,7 @@ export const api = {
         );
         return {
           ...state,
-          active: state.active?.replace("_", "-") as InterruptedOperationState["active"],
+          active: state.active?.replaceAll("_", "-") as InterruptedOperationState["active"],
         };
       },
       () => ({ active: null, canContinue: false, canAbort: false, conflicts: [] }),

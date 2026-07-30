@@ -1,4 +1,6 @@
-const shellCache = "gitviewer-shell-v1";
+// __BUILD_ID__ is replaced with a per-build token at build time so each deploy
+// activates a fresh cache and the activate handler purges older builds' caches.
+const shellCache = "gitviewer-shell-__BUILD_ID__";
 const shellAssets = [
   "/",
   "/manifest.webmanifest",

@@ -243,7 +243,9 @@ test("discovers, searches, and opens a real repository", async ({ page, request 
     page.locator(".repository-board").getByRole("button", { name: /beta-clean/i }),
   ).toBeVisible();
 
-  const search = page.getByPlaceholder("Find name, path, branch…");
+  const search = page.getByPlaceholder(
+    "Search name, alias, path, branch, upstream, remote, or group",
+  );
   await search.fill("alpha-live");
   await expect(
     page.locator(".repository-board").getByRole("button", { name: /alpha-live/i }),

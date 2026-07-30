@@ -8,10 +8,18 @@ function hasChangedDescendant(node: TreeNode): boolean {
   return Boolean(node.status || node.children?.some(hasChangedDescendant));
 }
 
+function treeItems(from: HTMLElement): HTMLButtonElement[] {
+  const tree = from.closest('[role="tree"]');
+  return tree ? Array.from(tree.querySelectorAll<HTMLButtonElement>('[role="treeitem"]')) : [];
+}
+
+function itemLevel(item: HTMLElement): number {
+  return Number(item.getAttribute("aria-level") ?? "1");
+}
+
 function moveFocus(event: KeyboardEvent<HTMLButtonElement>, direction: -1 | 1 | "first" | "last") {
-  const tree = event.currentTarget.closest('[role="tree"]');
-  if (!tree) return;
-  const items = Array.from(tree.querySelectorAll<HTMLButtonElement>('[role="treeitem"]'));
+  const items = treeItems(event.currentTarget);
+  if (items.length === 0) return;
   const currentIndex = items.indexOf(event.currentTarget);
   const nextIndex =
     direction === "first"
@@ -20,6 +28,48 @@ function moveFocus(event: KeyboardEvent<HTMLButtonElement>, direction: -1 | 1 | 
         ? items.length - 1
         : Math.min(items.length - 1, Math.max(0, currentIndex + direction));
   items[nextIndex]?.focus();
+}
+
+function moveToParent(event: KeyboardEvent<HTMLButtonElement>) {
+  const items = treeItems(event.currentTarget);
+  const currentIndex = items.indexOf(event.currentTarget);
+  const level = itemLevel(event.currentTarget);
+  for (let index = currentIndex - 1; index >= 0; index -= 1) {
+    if (itemLevel(items[index]) < level) {
+      items[index].focus();
+      return;
+    }
+  }
+}
+
+function moveToFirstChild(event: KeyboardEvent<HTMLButtonElement>) {
+  const items = treeItems(event.currentTarget);
+  const currentIndex = items.indexOf(event.currentTarget);
+  const next = items[currentIndex + 1];
+  if (next && itemLevel(next) === itemLevel(event.currentTarget) + 1) next.focus();
+}
+
+let typeAheadBuffer = "";
+let typeAheadTimer: ReturnType<typeof setTimeout> | undefined;
+
+function typeAheadFocus(event: KeyboardEvent<HTMLButtonElement>) {
+  const items = treeItems(event.currentTarget);
+  if (items.length === 0) return;
+  const currentIndex = items.indexOf(event.currentTarget);
+  typeAheadBuffer += event.key.toLowerCase();
+  if (typeAheadTimer) clearTimeout(typeAheadTimer);
+  typeAheadTimer = setTimeout(() => {
+    typeAheadBuffer = "";
+  }, 600);
+  const labelOf = (item: HTMLElement) =>
+    item.querySelector(".tree-row__label")?.textContent?.toLowerCase() ?? "";
+  for (let offset = 1; offset <= items.length; offset += 1) {
+    const candidate = items[(currentIndex + offset) % items.length];
+    if (labelOf(candidate).startsWith(typeAheadBuffer)) {
+      candidate.focus();
+      return;
+    }
+  }
 }
 
 function TreeItem({
@@ -67,12 +117,31 @@ function TreeItem({
           } else if (event.key === "End") {
             event.preventDefault();
             moveFocus(event, "last");
-          } else if (directory && event.key === "ArrowRight" && !visibleOpen) {
+          } else if (event.key === "ArrowRight") {
+            if (directory && !visibleOpen) {
+              event.preventDefault();
+              onToggle(node.path);
+            } else if (directory && visibleOpen) {
+              event.preventDefault();
+              moveToFirstChild(event);
+            }
+          } else if (event.key === "ArrowLeft") {
+            if (directory && visibleOpen && !expandAll) {
+              event.preventDefault();
+              onToggle(node.path);
+            } else {
+              event.preventDefault();
+              moveToParent(event);
+            }
+          } else if (
+            event.key.length === 1 &&
+            event.key !== " " &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey
+          ) {
             event.preventDefault();
-            onToggle(node.path);
-          } else if (directory && event.key === "ArrowLeft" && visibleOpen && !expandAll) {
-            event.preventDefault();
-            onToggle(node.path);
+            typeAheadFocus(event);
           }
         }}
         aria-expanded={directory ? visibleOpen : undefined}

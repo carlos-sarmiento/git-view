@@ -17,7 +17,7 @@ import {
   Settings2,
   Waypoints,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   queryKeys,
   useBranches,
@@ -39,6 +39,7 @@ import {
   Pill,
   cx,
 } from "../../design-system/primitives";
+import { useDismissableLayer } from "../common/useDismissableLayer";
 import {
   operationMatchesAction,
   repositoryOperationsInFlight,
@@ -56,9 +57,16 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
   const rescan = useRescan();
   const { data: scans = [] } = useScans();
   const { selectRepository } = useUIStore();
-  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
-  const [pullMenuOpen, setPullMenuOpen] = useState(false);
-  const [syncMenuOpen, setSyncMenuOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<"branch" | "pull" | "sync" | null>(null);
+  const branchAnchorRef = useRef<HTMLDivElement>(null);
+  const pullAnchorRef = useRef<HTMLDivElement>(null);
+  const syncAnchorRef = useRef<HTMLDivElement>(null);
+  const closeMenus = useCallback(() => setOpenMenu(null), []);
+  const toggleMenu = (menu: "branch" | "pull" | "sync") =>
+    setOpenMenu((current) => (current === menu ? null : menu));
+  const activeAnchorRef =
+    openMenu === "branch" ? branchAnchorRef : openMenu === "pull" ? pullAnchorRef : syncAnchorRef;
+  useDismissableLayer(openMenu !== null, closeMenus, activeAnchorRef);
   const [branchDialogOpen, setBranchDialogOpen] = useState(false);
   const [publishDialogOpen, setPublishDialogOpen] = useState(false);
   const [metadataDialogOpen, setMetadataDialogOpen] = useState(false);
@@ -119,9 +127,11 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
 
   const openBranchDialog = () => {
     setNewBranchName("");
-    setBranchSource(repository.branch ?? localBranches[0]?.name ?? "");
+    const initialName = repository.branch ?? localBranches[0]?.name ?? branches[0]?.name ?? "";
+    const initialBranch = branches.find((branch) => branch.name === initialName);
+    setBranchSource(initialBranch ? `${initialBranch.kind}:${initialBranch.name}` : "");
     setCheckoutNewBranch(true);
-    setBranchMenuOpen(false);
+    closeMenus();
     setBranchDialogOpen(true);
   };
 
@@ -185,9 +195,14 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                   aria-label="Copy repository filesystem path"
                   title={`Copy repository filesystem path: ${filesystemPath}`}
                   onClick={async () => {
-                    await navigator.clipboard.writeText(filesystemPath);
-                    setPathCopied(true);
-                    window.setTimeout(() => setPathCopied(false), 1800);
+                    try {
+                      await navigator.clipboard?.writeText(filesystemPath);
+                      setPathCopied(true);
+                      window.setTimeout(() => setPathCopied(false), 1800);
+                    } catch {
+                      // Clipboard is unavailable in insecure contexts or when
+                      // permission is denied; leave the button in its idle state.
+                    }
                   }}
                 >
                   {pathCopied ? <Check size={12} /> : <Copy size={12} />}
@@ -216,14 +231,14 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           {repository.worktreeLabel && <Pill tone="info">{repository.worktreeLabel}</Pill>}
         </div>
 
-        <div className="repository-header__branch">
+        <div className="repository-header__branch" ref={branchAnchorRef}>
           <button
             type="button"
             className="branch-picker"
             title="Switch or create branch"
             disabled={repositoryBusy}
-            onClick={() => setBranchMenuOpen((open) => !open)}
-            aria-expanded={branchMenuOpen}
+            onClick={() => toggleMenu("branch")}
+            aria-expanded={openMenu === "branch"}
           >
             <GitBranch size={15} />
             <span>
@@ -232,7 +247,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             </span>
             <ChevronDown size={14} />
           </button>
-          {branchMenuOpen && (
+          {openMenu === "branch" && (
             <div className="branch-menu" role="menu">
               <div className="branch-menu__heading">
                 <span>Switch local branch</span>
@@ -248,9 +263,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                   className={branch.current ? "is-current" : ""}
                   disabled={branch.current}
                   title={branch.current ? `${branch.name} is current` : `Switch to ${branch.name}`}
-                  onClick={() =>
-                    run("checkout", { ref: branch.name }, () => setBranchMenuOpen(false))
-                  }
+                  onClick={() => run("checkout", { ref: branch.name }, closeMenus)}
                 >
                   <GitBranch size={13} />
                   <span>
@@ -283,7 +296,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             {actionPending("fetch") ? <ButtonSpinner size={15} /> : <ArrowDownToLine size={15} />}
             <span>{actionPending("fetch") ? "Fetching…" : "Fetch"}</span>
           </button>
-          <div className="split-action action-menu-anchor">
+          <div className="split-action action-menu-anchor" ref={pullAnchorRef}>
             <button
               type="button"
               className="split-action__primary"
@@ -302,19 +315,19 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               aria-label="Pull options"
               title="Pull options"
               disabled={repositoryBusy}
-              aria-expanded={pullMenuOpen}
-              onClick={() => setPullMenuOpen((open) => !open)}
+              aria-expanded={openMenu === "pull"}
+              onClick={() => toggleMenu("pull")}
             >
               <ChevronDown size={13} />
             </button>
-            {pullMenuOpen && (
+            {openMenu === "pull" && (
               <div className="action-menu action-menu--right">
                 <button
                   type="button"
                   disabled={repositoryBusy}
                   onClick={() => {
                     run("pull", { mode: "configured" });
-                    setPullMenuOpen(false);
+                    closeMenus();
                   }}
                 >
                   <strong>Pull</strong>
@@ -325,7 +338,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                   disabled={repositoryBusy}
                   onClick={() => {
                     run("pull", { mode: "rebase" });
-                    setPullMenuOpen(false);
+                    closeMenus();
                   }}
                 >
                   <strong>Pull with rebase</strong>
@@ -365,7 +378,10 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                     : "Publish"}
             </span>
           </button>
-          <div className="split-action split-action--emphasis action-menu-anchor">
+          <div
+            className="split-action split-action--emphasis action-menu-anchor"
+            ref={syncAnchorRef}
+          >
             <button
               type="button"
               className="split-action__primary"
@@ -384,19 +400,19 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               aria-label="Sync options"
               title="Sync options"
               disabled={repositoryBusy}
-              aria-expanded={syncMenuOpen}
-              onClick={() => setSyncMenuOpen((open) => !open)}
+              aria-expanded={openMenu === "sync"}
+              onClick={() => toggleMenu("sync")}
             >
               <ChevronDown size={13} />
             </button>
-            {syncMenuOpen && (
+            {openMenu === "sync" && (
               <div className="action-menu action-menu--right">
                 <button
                   type="button"
                   disabled={repositoryBusy}
                   onClick={() => {
                     run("sync", { pullMode: "configured" });
-                    setSyncMenuOpen(false);
+                    closeMenus();
                   }}
                 >
                   <strong>Sync</strong>
@@ -407,7 +423,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                   disabled={repositoryBusy}
                   onClick={() => {
                     run("sync", { pullMode: "rebase" });
-                    setSyncMenuOpen(false);
+                    closeMenus();
                   }}
                 >
                   <strong>Sync with rebase</strong>
@@ -461,7 +477,11 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               onClick={() =>
                 run(
                   "branches",
-                  { name: newBranchName.trim(), source: branchSource, checkout: checkoutNewBranch },
+                  {
+                    name: newBranchName.trim(),
+                    source: branchSource.slice(branchSource.indexOf(":") + 1),
+                    checkout: checkoutNewBranch,
+                  },
                   () => setBranchDialogOpen(false),
                 )
               }
@@ -489,7 +509,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           </span>
           <select value={branchSource} onChange={(event) => setBranchSource(event.target.value)}>
             {branches.map((branch) => (
-              <option key={`${branch.kind}-${branch.name}`} value={branch.name}>
+              <option key={`${branch.kind}-${branch.name}`} value={`${branch.kind}:${branch.name}`}>
                 {branch.name} · {branch.kind}
               </option>
             ))}

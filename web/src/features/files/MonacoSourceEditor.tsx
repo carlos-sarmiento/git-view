@@ -1,5 +1,6 @@
 import Editor, { loader } from "@monaco-editor/react";
 import type { Environment } from "monaco-editor";
+import { useEffect, useRef } from "react";
 import "monaco-editor/esm/vs/basic-languages/css/css.contribution";
 import "monaco-editor/esm/vs/basic-languages/go/go.contribution";
 import "monaco-editor/esm/vs/basic-languages/html/html.contribution";
@@ -36,9 +37,27 @@ export default function MonacoSourceEditor({
   file: FileContent;
   theme: "light" | "dark";
 }) {
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+
+  // @monaco-editor/react keeps a model per distinct `path` in Monaco's global
+  // registry and only disposes the current one on unmount. Since this editor
+  // stays mounted while `file.path` changes, browsing many files would leak a
+  // model each. Dispose every model except the one the editor is showing.
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const active = editor.getModel();
+    for (const model of monaco.editor.getModels()) {
+      if (model !== active) model.dispose();
+    }
+  }, [file.path]);
+
   return (
     <Editor
       path={file.path}
+      onMount={(editor) => {
+        editorRef.current = editor;
+      }}
       language={file.language}
       value={file.content}
       theme={theme === "dark" ? "vs-dark" : "light"}

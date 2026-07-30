@@ -4,6 +4,56 @@ import { LoaderCircle } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useToasts } from "./toasts";
 
+const focusableSelector = [
+  "a[href]",
+  "button:not([disabled])",
+  "textarea:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+// Moves focus into `container` while `active`, keeps Tab/Shift+Tab cycling within
+// it, and restores focus to the previously focused element on close.
+function useFocusTrap<T extends HTMLElement>(active: boolean) {
+  const containerRef = useRef<T>(null);
+  useEffect(() => {
+    if (!active) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+
+    const focusables = () => Array.from(container.querySelectorAll<HTMLElement>(focusableSelector));
+    (focusables()[0] ?? container).focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Tab") return;
+      const elements = focusables();
+      if (elements.length === 0) {
+        event.preventDefault();
+        container.focus();
+        return;
+      }
+      const first = elements[0];
+      const last = elements[elements.length - 1];
+      const activeElement = document.activeElement;
+      if (event.shiftKey && (activeElement === first || activeElement === container)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      previouslyFocused?.focus?.();
+    };
+  }, [active]);
+  return containerRef;
+}
+
 // Shared only inside this leaf design-system module; safe for component refresh boundaries.
 // eslint-disable-next-line react-refresh/only-export-components
 export function cx(...values: Array<string | false | null | undefined>) {
@@ -235,6 +285,7 @@ export function DialogFrame({
   className?: string;
 }) {
   const titleId = useId();
+  const dialogRef = useFocusTrap<HTMLElement>(open);
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -254,6 +305,8 @@ export function DialogFrame({
       }}
     >
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className={cx("dialog-frame", className)}
         role="dialog"
         aria-modal="true"

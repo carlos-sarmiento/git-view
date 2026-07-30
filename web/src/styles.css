@@ -1944,7 +1944,20 @@ button[aria-busy="true"] .button-spinner {
   color: var(--text-1);
   background: var(--surface-selected);
 }
-.change-row > svg {
+.change-row__select {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.change-row__select > svg {
   flex: 0 0 auto;
   color: var(--text-3);
 }
@@ -2016,8 +2029,8 @@ button[aria-busy="true"] .button-spinner {
 .change-row:focus-within .change-row__actions {
   display: flex;
 }
-.change-row:hover > .file-status:has(+ .change-row__actions),
-.change-row:focus-within > .file-status:has(+ .change-row__actions) {
+.change-row:hover .change-row__select .file-status,
+.change-row:focus-within .change-row__select .file-status {
   display: none;
 }
 .change-row__actions .icon-button {

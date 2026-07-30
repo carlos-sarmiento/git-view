@@ -226,7 +226,9 @@ export function HistoryWorkspace({ repositoryId }: { repositoryId: string }) {
     estimateSize: () => 50,
     overscan: 8,
   });
-  const selected = commits.find((commit) => commit.sha === selectedSha) ?? commits[0] ?? null;
+  // Keep the details pane in step with the visible (filtered) list: never fall
+  // back to a commit that the active query has filtered out of view.
+  const selected = filtered.find((commit) => commit.sha === selectedSha) ?? filtered[0] ?? null;
   const changeCount = status?.files.length ?? 0;
 
   return (
@@ -260,7 +262,7 @@ export function HistoryWorkspace({ repositoryId }: { repositoryId: string }) {
             <span>When</span>
             <span>SHA</span>
           </div>
-          <button type="button" className="wip-row">
+          <div className="wip-row">
             <span className="wip-graph">
               <span />
             </span>
@@ -272,7 +274,7 @@ export function HistoryWorkspace({ repositoryId }: { repositoryId: string }) {
             <span>Local state</span>
             <span>now</span>
             <span>—</span>
-          </button>
+          </div>
           <ActionError error={history.error} title="Commit history could not be loaded" />
           <div className="history-scroll" ref={parentRef}>
             <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>

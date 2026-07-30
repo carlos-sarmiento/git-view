@@ -35,6 +35,34 @@ describe("repository realtime invalidation", () => {
       upsertOperation([terminal], { ...terminal, status: "queued", completedAt: undefined }),
     ).toEqual([terminal]);
   });
+
+  it("preserves list order when a stale event does not advance an operation", () => {
+    const newer: GitOperation = {
+      id: "op-newer",
+      repositoryId: "repo-1",
+      repositoryName: "repo-1",
+      kind: "fetch",
+      label: "git fetch",
+      status: "running",
+      createdAt: "2026-07-29T00:00:02Z",
+    };
+    const older: GitOperation = {
+      id: "op-older",
+      repositoryId: "repo-1",
+      repositoryName: "repo-1",
+      kind: "stage",
+      label: "git add",
+      status: "running",
+      createdAt: "2026-07-29T00:00:01Z",
+    };
+    const list = [newer, older];
+
+    // A late queued acknowledgement for the older operation is discarded without
+    // moving it to the front of the list.
+    const result = upsertOperation(list, { ...older, status: "queued" });
+    expect(result).toBe(list);
+    expect(result.map((operation) => operation.id)).toEqual(["op-newer", "op-older"]);
+  });
 });
 
 describe("dashboard repository polling", () => {

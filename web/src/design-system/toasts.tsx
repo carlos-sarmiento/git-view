@@ -1,5 +1,13 @@
 import { Check, CircleAlert, Clipboard, X } from "lucide-react";
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ReactNode } from "react";
 
 interface ErrorToast {
@@ -39,6 +47,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const nextId = useRef(0);
   const [toasts, setToasts] = useState<ErrorToast[]>([]);
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const copyResetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copyResetTimer.current), []);
+  const copyDiagnostic = useCallback(async (toast: ErrorToast) => {
+    if (!navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(toast.diagnostic);
+    } catch {
+      return;
+    }
+    setCopiedId(toast.id);
+    clearTimeout(copyResetTimer.current);
+    copyResetTimer.current = setTimeout(() => setCopiedId(null), 1800);
+  }, []);
   const dismiss = useCallback((id: number) => {
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
@@ -62,14 +83,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <strong>{toast.title}</strong>
               <p>{toast.message}</p>
               <div className="error-toast__actions">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(toast.diagnostic);
-                    setCopiedId(toast.id);
-                    window.setTimeout(() => setCopiedId(null), 1800);
-                  }}
-                >
+                <button type="button" onClick={() => void copyDiagnostic(toast)}>
                   {copiedId === toast.id ? <Check size={13} /> : <Clipboard size={13} />}
                   {copiedId === toast.id ? "Copied" : "Copy full error"}
                 </button>

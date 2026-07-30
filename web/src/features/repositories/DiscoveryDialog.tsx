@@ -1,5 +1,5 @@
 import { AlertTriangle, Ban, CheckCircle2, FolderSearch, Plus, Radar, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   useCreateExclusion,
   useDeleteExclusion,
@@ -31,6 +31,17 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
   const [exclusionInputError, setExclusionInputError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Exclusion | null>(null);
+
+  // Clear transient banners when the dialog closes so a stale success/error
+  // notice never greets the user on reopen.
+  useEffect(() => {
+    if (!open) {
+      setNotice(null);
+      setRegisterError(null);
+      setExclusionInputError(null);
+    }
+  }, [open]);
+
   const roots = useMemo(() => config?.roots ?? [], [config?.roots]);
   const activeRegisterRoot = registerRootId || roots[0]?.id || "";
   const activeExcludeRoot = excludeRootId || roots[0]?.id || "";
@@ -305,7 +316,6 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
               </span>
               <input
                 value={excludeReason}
-                maxLength={500}
                 onChange={(event) => setExcludeReason(event.target.value)}
                 placeholder="Generated dependency cache"
               />

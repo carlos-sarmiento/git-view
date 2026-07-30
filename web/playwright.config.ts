@@ -13,6 +13,9 @@ export default defineConfig({
   outputDir: "../test-results/playwright",
   fullyParallel: false,
   workers: 1,
+  // Bounded per-test retries in CI. A test that only passes on retry is marked
+  // "flaky" in the report rather than silently counted as a clean pass.
+  retries: process.env.CI ? 1 : 0,
   timeout: 45_000,
   expect: {
     timeout: 20_000,

@@ -1,15 +1,14 @@
 import {
   Check,
   ChevronLeft,
-  ChevronDown,
   ChevronRight,
   CircleAlert,
   GitCommitHorizontal,
   History,
   Sparkles,
 } from "lucide-react";
-import { useState } from "react";
-import { useOperations, useRunOperation } from "../../api/queries";
+import { useEffect, useRef, useState } from "react";
+import { useCommit, useCommits, useOperations, useRunOperation } from "../../api/queries";
 import { ActionError, ButtonSpinner, Pill, cx } from "../../design-system/primitives";
 import {
   operationMatchesAction,
@@ -37,6 +36,35 @@ export function CommitPanel({
   const [acknowledgePublishedAmend, setAcknowledgePublishedAmend] = useState(false);
   const operation = useRunOperation(repositoryId);
   const { data: operations = [] } = useOperations();
+  const commits = useCommits(repositoryId);
+  const latestCommit = commits.data?.pages[0]?.items[0];
+  const { data: latestDetail } = useCommit(repositoryId, latestCommit?.sha ?? null);
+  const amendPrefilledRef = useRef(false);
+
+  const applyLatestMessage = () => {
+    const message = latestDetail?.message ?? latestCommit?.message;
+    if (!message) return;
+    setSummary(message);
+    setBody(latestDetail?.body ?? "");
+  };
+
+  // Amending reuses the previous commit's message. Prefill it once when the
+  // user switches into amend mode, but only while the fields are untouched so
+  // an in-progress draft is never clobbered.
+  useEffect(() => {
+    if (mode !== "amend") {
+      amendPrefilledRef.current = false;
+      return;
+    }
+    if (amendPrefilledRef.current) return;
+    const message = latestDetail?.message ?? latestCommit?.message;
+    if (!message) return;
+    if (summary.trim() === "" && body.trim() === "") {
+      setSummary(message);
+      setBody(latestDetail?.body ?? "");
+    }
+    amendPrefilledRef.current = true;
+  }, [mode, latestCommit, latestDetail, summary, body]);
   const commitPending =
     operation.isPending ||
     repositoryOperationsInFlight(operations, repositoryId).some((activeOperation) =>
@@ -102,7 +130,13 @@ export function CommitPanel({
           <strong>Create commit</strong>
         </span>
         <span className="commit-panel__header-actions">
-          <button type="button" aria-label="Recent commit messages" title="Recent commit messages">
+          <button
+            type="button"
+            aria-label="Reuse latest commit message"
+            title="Reuse latest commit message"
+            disabled={!latestCommit}
+            onClick={applyLatestMessage}
+          >
             <History size={14} />
           </button>
           {onCollapse && (
@@ -220,14 +254,6 @@ export function CommitPanel({
               : mode === "amend"
                 ? "Amend commit"
                 : "Commit"}
-          </button>
-          <button
-            type="button"
-            disabled={!canCommit || commitPending}
-            aria-label="Commit options"
-            title="Commit options"
-          >
-            <ChevronDown size={13} />
           </button>
         </div>
       </div>

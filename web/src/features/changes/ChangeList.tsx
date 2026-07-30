@@ -15,7 +15,7 @@ import {
   ShieldAlert,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { FileChange } from "../../api/types";
 import { fileStatusCode, fileStatusLabel } from "../../app/format";
 import { useUIStore } from "../../app/store";
@@ -54,52 +54,39 @@ function ChangeRow({
     <div
       className={cx("change-row", selected && "is-selected")}
       style={treeMode ? { paddingLeft: 12 + depth * 16 } : undefined}
-      role="button"
-      tabIndex={0}
-      onClick={select}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          select();
-        }
-      }}
     >
-      <File size={14} aria-hidden="true" />
-      <span className="change-row__path">
-        <strong>{filename}</strong>
-        {!treeMode && <small>{segments.join("/")}</small>}
-      </span>
-      <span className="change-row__stats">
-        {change.additions !== undefined && <span className="additions">+{change.additions}</span>}
-        {change.deletions !== undefined && <span className="deletions">−{change.deletions}</span>}
-      </span>
-      <span
-        className={cx("file-status", `is-${change.status}`)}
-        title={fileStatusLabel[change.status]}
-        aria-label={fileStatusLabel[change.status]}
-      >
-        {fileStatusCode[change.status]}
-      </span>
+      <button type="button" className="change-row__select" aria-pressed={selected} onClick={select}>
+        <File size={14} aria-hidden="true" />
+        <span className="change-row__path">
+          <strong>{filename}</strong>
+          {!treeMode && <small>{segments.join("/")}</small>}
+        </span>
+        <span className="change-row__stats">
+          {change.additions !== undefined && <span className="additions">+{change.additions}</span>}
+          {change.deletions !== undefined && <span className="deletions">−{change.deletions}</span>}
+        </span>
+        <span
+          className={cx("file-status", `is-${change.status}`)}
+          title={fileStatusLabel[change.status]}
+          aria-label={fileStatusLabel[change.status]}
+        >
+          {fileStatusCode[change.status]}
+        </span>
+      </button>
       <span className="change-row__actions">
         {baseline === "staged" ? (
           <IconButton
             icon={Minus}
             label={`Unstage ${change.path}`}
             disabled={disabled}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAction("unstage", change.path, "files");
-            }}
+            onClick={() => onAction("unstage", change.path, "files")}
           />
         ) : (
           <IconButton
             icon={Plus}
             label={`Stage ${change.path}`}
             disabled={disabled}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAction("stage", change.path, "files");
-            }}
+            onClick={() => onAction("stage", change.path, "files")}
           />
         )}
         {folder && (
@@ -107,10 +94,7 @@ function ChangeRow({
             icon={baseline === "staged" ? FolderMinus : FolderPlus}
             label={`${baseline === "staged" ? "Unstage" : "Stage"} folder ${folder}`}
             disabled={disabled}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAction(baseline === "staged" ? "unstage" : "stage", folder, "folders");
-            }}
+            onClick={() => onAction(baseline === "staged" ? "unstage" : "stage", folder, "folders")}
           />
         )}
         {baseline === "unstaged" && (
@@ -122,10 +106,7 @@ function ChangeRow({
                 : `Discard working-tree changes in ${change.path}`
             }
             disabled={disabled}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAction("discard", change.path, "files");
-            }}
+            onClick={() => onAction("discard", change.path, "files")}
           />
         )}
       </span>
@@ -269,7 +250,7 @@ function ChangeGroup({
   disabled: boolean;
 }) {
   const [open, setOpen] = useState(true);
-  const tree = buildChangeTree(changes);
+  const tree = useMemo(() => buildChangeTree(changes), [changes]);
 
   const rows = (items: FileChange[]) =>
     items.map((change) => (

@@ -125,7 +125,9 @@ export function Dashboard() {
   const attentionCount = repositories.filter(
     (repository) => repository.health === "attention" || repository.operationState,
   ).length;
-  const dirtyCount = repositories.filter((repository) => repository.health === "dirty").length;
+  const dirtyCount = repositories.filter((repository) =>
+    matchesRepositoryFilter(repository, "dirty"),
+  ).length;
   const aheadCount = repositories.filter((repository) => repository.ahead > 0).length;
   const scan = scans[0];
 

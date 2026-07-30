@@ -3,12 +3,14 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./client";
-import { queryKeys, useOperations, useRealtimeInvalidation } from "./queries";
-import type { GitOperation } from "./types";
+import { queryKeys, useOperations, useRealtimeInvalidation, useRunOperation } from "./queries";
+import type { GitOperation, RepositoryDetail, RepositoryStatus, RepositorySummary } from "./types";
 
 class EventSourceStub {
   static latest: EventSourceStub | undefined;
+  static readonly CLOSED = 2;
 
+  readyState = 0;
   private readonly listeners = new Map<string, Array<(event: Event) => void>>();
 
   constructor(readonly url: string) {
@@ -137,6 +139,135 @@ describe("operation realtime reconciliation", () => {
     expect(invalidateQueries).not.toHaveBeenCalledWith({ queryKey: queryKeys.operations });
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.repositories });
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.status("repo-1") });
+    unmount();
+  });
+});
+
+describe("optimistic change vs. repository event race", () => {
+  const repository: RepositoryDetail = {
+    id: "repo-1",
+    name: "repo",
+    path: "repo",
+    rootName: "Projects",
+    pinned: false,
+    branch: "main",
+    ahead: 0,
+    behind: 0,
+    health: "dirty",
+    counts: { staged: 0, unstaged: 1, untracked: 0, conflicted: 0 },
+    operationState: null,
+    lastActivity: "2026-07-26T12:00:00Z",
+    gitDirectory: "/repos/repo/.git",
+    commonGitDirectory: "/repos/repo/.git",
+  };
+  const status: RepositoryStatus = {
+    repositoryId: "repo-1",
+    refreshedAt: "2026-07-26T12:00:00Z",
+    files: [{ path: "src/a.ts", status: "modified", staged: false, unstaged: true }],
+  };
+
+  it("keeps optimistic status when a repository event lands while a stage is pending", async () => {
+    const { client, wrapper } = setupClient();
+    client.setQueryData(queryKeys.status("repo-1"), status);
+    client.setQueryData(queryKeys.repository("repo-1"), repository);
+    client.setQueryData<RepositorySummary[]>(queryKeys.repositories, [repository]);
+    vi.spyOn(api, "run").mockResolvedValue({
+      id: "op-stage",
+      repositoryId: "repo-1",
+      repositoryName: "repo",
+      kind: "stage",
+      label: "git add",
+      status: "queued",
+      createdAt: "2026-07-26T12:00:00Z",
+    });
+    const invalidateQueries = vi.spyOn(client, "invalidateQueries");
+
+    const { result } = renderHook(
+      () => {
+        useRealtimeInvalidation();
+        return useRunOperation("repo-1");
+      },
+      { wrapper },
+    );
+
+    act(() => {
+      result.current.mutate({ operation: "stage", body: { scope: "files", paths: ["src/a.ts"] } });
+    });
+    await waitFor(() => expect(api.run).toHaveBeenCalled());
+    // Optimistic status now marks the file staged.
+    expect(
+      client.getQueryData<RepositoryStatus>(queryKeys.status("repo-1"))?.files[0],
+    ).toMatchObject({ staged: true, unstaged: false });
+
+    invalidateQueries.mockClear();
+    act(() => {
+      EventSourceStub.latest?.emit("repository", {
+        repositoryId: "repo-1",
+        payload: { reason: "filesystem_change" },
+      });
+    });
+
+    // The pending guard refreshes only the summary list, never the status query,
+    // so the optimistic working-copy state survives.
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.repositories });
+    expect(invalidateQueries).not.toHaveBeenCalledWith({ queryKey: queryKeys.status("repo-1") });
+    expect(
+      client.getQueryData<RepositoryStatus>(queryKeys.status("repo-1"))?.files[0],
+    ).toMatchObject({ staged: true, unstaged: false });
+
+    // The terminal operation event clears the guard and reconciles status.
+    invalidateQueries.mockClear();
+    act(() => {
+      EventSourceStub.latest?.emit("operation", {
+        repositoryId: "repo-1",
+        payload: {
+          type: "operation.succeeded",
+          operation: {
+            id: "op-stage",
+            repositoryId: "repo-1",
+            kind: "stage",
+            state: "succeeded",
+            createdAt: "2026-07-26T12:00:00Z",
+            completedAt: "2026-07-26T12:00:01Z",
+          },
+        },
+      });
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.status("repo-1") });
+  });
+});
+
+describe("realtime reconnection catch-up", () => {
+  it("resynchronizes cached reads on reconnect but not on the initial open", () => {
+    const { client, wrapper } = setupClient();
+    const invalidateQueries = vi.spyOn(client, "invalidateQueries");
+    const { unmount } = renderHook(() => useRealtimeInvalidation(), { wrapper });
+
+    act(() => EventSourceStub.latest?.emit("open", null));
+    expect(invalidateQueries).not.toHaveBeenCalledWith({ queryKey: queryKeys.operations });
+
+    invalidateQueries.mockClear();
+    act(() => EventSourceStub.latest?.emit("open", null));
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.repositories });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.operations });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.scans });
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({ predicate: expect.any(Function) }),
+    );
+    unmount();
+  });
+
+  it("warns when the stream closes without an automatic retry", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { wrapper } = setupClient();
+    const { unmount } = renderHook(() => useRealtimeInvalidation(), { wrapper });
+
+    act(() => {
+      if (EventSourceStub.latest) EventSourceStub.latest.readyState = EventSourceStub.CLOSED;
+      EventSourceStub.latest?.emit("error", null);
+    });
+
+    expect(warn).toHaveBeenCalled();
     unmount();
   });
 });

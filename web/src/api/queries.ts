@@ -140,7 +140,14 @@ export const useOperations = () =>
   useQuery({
     queryKey: queryKeys.operations,
     queryFn: ({ signal }) => api.operations(signal),
-    refetchInterval: 5_000,
+    // Poll only while work is in flight; SSE operation events and mutation
+    // upserts surface newly queued operations and resume the interval.
+    refetchInterval: (query) =>
+      (query.state.data as GitOperation[] | undefined)?.some(
+        (operation) => operation.status === "queued" || operation.status === "running",
+      )
+        ? 5_000
+        : false,
   });
 export const useOperationState = (id: string) =>
   useQuery({
@@ -182,11 +189,12 @@ function operationProgress(status: GitOperation["status"]) {
 
 export function upsertOperation(current: GitOperation[] | undefined, incoming: GitOperation) {
   const existing = current?.find((operation) => operation.id === incoming.id);
-  const operation =
-    existing && operationProgress(existing.status) >= operationProgress(incoming.status)
-      ? existing
-      : incoming;
-  return [operation, ...(current ?? []).filter((item) => item.id !== incoming.id)];
+  // A stale/out-of-order event that does not advance the operation is discarded
+  // without reordering the list, so retained records keep their position.
+  if (existing && operationProgress(existing.status) >= operationProgress(incoming.status)) {
+    return current ?? [existing];
+  }
+  return [incoming, ...(current ?? []).filter((item) => item.id !== incoming.id)];
 }
 
 function upsertScan(current: ScanSummary[] | undefined, incoming: ScanSummary) {
@@ -195,18 +203,45 @@ function upsertScan(current: ScanSummary[] | undefined, incoming: ScanSummary) {
   return [scan, ...(current ?? []).filter((item) => item.id !== incoming.id)];
 }
 
-function invalidateRepository(
-  queryClient: QueryClient,
-  repositoryId: string,
-  includeOperations = true,
-) {
-  if (includeOperations) {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
-  }
+function invalidateRepository(queryClient: QueryClient, repositoryId: string) {
   void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
   for (const queryKey of repositoryResourceQueryKeys(repositoryId)) {
     void queryClient.invalidateQueries({ queryKey });
   }
+}
+
+// Tracks repositories with an optimistic stage/unstage still awaiting its
+// terminal operation event. While a change is pending, filesystem-driven
+// `repository` events must not invalidate that repository's status, or the
+// refetch would race the worker and revert the optimistic working-copy state.
+const pendingOptimisticChangeCounts = new Map<string, number>();
+const pendingOptimisticChangeTimeoutMs = 30_000;
+
+function markPendingOptimisticChange(repositoryId: string): () => void {
+  pendingOptimisticChangeCounts.set(
+    repositoryId,
+    (pendingOptimisticChangeCounts.get(repositoryId) ?? 0) + 1,
+  );
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    clearPendingOptimisticChange(repositoryId);
+  };
+}
+
+function clearPendingOptimisticChange(repositoryId: string) {
+  const next = (pendingOptimisticChangeCounts.get(repositoryId) ?? 0) - 1;
+  if (next > 0) pendingOptimisticChangeCounts.set(repositoryId, next);
+  else pendingOptimisticChangeCounts.delete(repositoryId);
+}
+
+export function hasPendingOptimisticChange(repositoryId: string) {
+  return (pendingOptimisticChangeCounts.get(repositoryId) ?? 0) > 0;
+}
+
+function isTerminalStatus(status: GitOperation["status"]) {
+  return status === "succeeded" || status === "failed" || status === "cancelled";
 }
 
 interface RunOperationVariables {
@@ -219,6 +254,8 @@ interface OptimisticChangeContext {
   repository?: RepositoryDetail;
   repositories?: RepositorySummary[];
   applied: boolean;
+  releasePending?: () => void;
+  pendingTimeout?: ReturnType<typeof setTimeout>;
 }
 
 function isChangeOperation(operation: string) {
@@ -264,10 +301,18 @@ export function useRunOperation(repositoryId: string) {
           ),
         );
       }
-      return { status, repository, repositories, applied: true };
+      // Guard the optimistic working-copy state against filesystem-driven
+      // `repository` events until the terminal operation event reconciles it.
+      // The timeout is a safety net for a dropped terminal event.
+      const releasePending = markPendingOptimisticChange(repositoryId);
+      const pendingTimeout = setTimeout(releasePending, pendingOptimisticChangeTimeoutMs);
+      (pendingTimeout as { unref?: () => void }).unref?.();
+      return { status, repository, repositories, applied: true, releasePending, pendingTimeout };
     },
     onError: (_error, _variables, context) => {
       if (!context?.applied) return;
+      if (context.pendingTimeout) clearTimeout(context.pendingTimeout);
+      context.releasePending?.();
       queryClient.setQueryData(queryKeys.status(repositoryId), context.status);
       queryClient.setQueryData(queryKeys.repository(repositoryId), context.repository);
       queryClient.setQueryData(queryKeys.repositories, context.repositories);
@@ -279,7 +324,7 @@ export function useRunOperation(repositoryId: string) {
         upsertOperation(current, queuedOperation),
       );
       if (!isChangeOperation(operation)) {
-        invalidateRepository(queryClient, repositoryId, false);
+        invalidateRepository(queryClient, repositoryId);
         return;
       }
       // Stage and unstage endpoints acknowledge a queued operation, not its completion.
@@ -318,7 +363,7 @@ export function useConfirmDiscard(repositoryId: string) {
       queryClient.setQueryData<GitOperation[]>(queryKeys.operations, (current) =>
         upsertOperation(current, queuedOperation),
       );
-      invalidateRepository(queryClient, repositoryId, false);
+      invalidateRepository(queryClient, repositoryId);
     },
   });
 }
@@ -411,8 +456,18 @@ export function useRealtimeInvalidation() {
     };
     source.addEventListener("repository", (event) => {
       const repositoryId = payloadFromEvent(event)?.repositoryId;
-      if (repositoryId) invalidateRepository(queryClient, repositoryId, false);
-      else void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
+      if (!repositoryId) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
+        return;
+      }
+      // While an optimistic stage/unstage is pending, refresh only the summary
+      // list and leave this repository's status to the terminal operation event,
+      // so a filesystem-change event cannot revert the optimistic working copy.
+      if (hasPendingOptimisticChange(repositoryId)) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
+        return;
+      }
+      invalidateRepository(queryClient, repositoryId);
     });
     source.addEventListener("operation", (event) => {
       const payload = payloadFromEvent(event);
@@ -428,18 +483,68 @@ export function useRealtimeInvalidation() {
       } else {
         void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
       }
+      const isChange = Boolean(operation && isChangeOperation(operation.kind ?? ""));
       const isOptimisticChangeInFlight =
-        Boolean(operation && isChangeOperation(operation.kind ?? "")) &&
-        (operation?.status === "queued" || operation?.status === "running");
+        isChange && (operation?.status === "queued" || operation?.status === "running");
       // A queued/running stage operation still describes the pre-operation status.
       // The terminal event is the authoritative point to reconcile or roll back.
       if (isOptimisticChangeInFlight) return;
-      if (repositoryId) invalidateRepository(queryClient, repositoryId, false);
+      // A terminal stage/unstage event reconciles the optimistic state: clear the
+      // pending guard first so the following invalidation refetches fresh status.
+      if (isChange && repositoryId && operation && isTerminalStatus(operation.status)) {
+        clearPendingOptimisticChange(repositoryId);
+      }
+      if (repositoryId) invalidateRepository(queryClient, repositoryId);
     });
     source.addEventListener("scan", () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.scans });
       void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
     });
+    // Native EventSource auto-reconnects, but events emitted during the gap are
+    // lost. The first `open` is the initial connect; any later one is a reconnect
+    // that must resynchronize cached reads (skipping status for repositories with
+    // a pending optimistic change, which the terminal event still owns).
+    let connected = false;
+    source.addEventListener("open", () => {
+      if (!connected) {
+        connected = true;
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.scans });
+      void queryClient.invalidateQueries({
+        predicate: (query) => {
+          const key = query.queryKey;
+          if (!Array.isArray(key) || key.length < 2) return false;
+          const [name, repositoryId] = key as [unknown, unknown];
+          if (!repositoryScopedQueryNames.has(name as string)) return false;
+          if (name === "status" && typeof repositoryId === "string") {
+            return !hasPendingOptimisticChange(repositoryId);
+          }
+          return true;
+        },
+      });
+    });
+    source.addEventListener("error", () => {
+      // Native EventSource retries automatically; surface for diagnostics only.
+      if (source.readyState === EventSource.CLOSED) {
+        console.warn("GitViewer realtime stream closed; awaiting reconnect");
+      }
+    });
     return () => source.close();
   }, [queryClient]);
 }
+
+const repositoryScopedQueryNames = new Set<string>([
+  "repository",
+  "status",
+  "tree",
+  "file",
+  "diff",
+  "commits",
+  "commit",
+  "commit-diff",
+  "branches",
+  "operation-state",
+]);
