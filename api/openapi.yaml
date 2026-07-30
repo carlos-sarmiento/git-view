@@ -159,6 +159,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DiscoveryExclusion"
+        "409":
+          $ref: "#/components/responses/Conflict"
         default:
           $ref: "#/components/responses/Error"
 
@@ -492,6 +494,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -512,6 +516,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -532,6 +538,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -603,6 +611,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -673,6 +683,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -693,6 +705,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -707,6 +721,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -727,6 +743,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -751,6 +769,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SyncOperations"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -803,6 +823,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -823,6 +845,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -854,6 +878,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -874,6 +900,8 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/OperationAccepted"
+        "503":
+          $ref: "#/components/responses/OperationQueueFull"
         default:
           $ref: "#/components/responses/Error"
 
@@ -1042,6 +1070,19 @@ components:
             $ref: "#/components/schemas/Problem"
     ServiceUnavailable:
       description: Required dependency is unhealthy
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    OperationQueueFull:
+      description: >-
+        The repository's operation queue is full; the request was not accepted.
+        Retry after the interval advertised in the Retry-After header.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying the operation.
+          schema:
+            type: integer
       content:
         application/problem+json:
           schema:
@@ -2281,6 +2322,7 @@ components:
           stderr,
           followUpRequired,
           cancellable,
+          outputTruncated,
         ]
       properties:
         id:
@@ -2329,6 +2371,9 @@ components:
           type: boolean
         cancellable:
           type: boolean
+        outputTruncated:
+          type: boolean
+          description: Whether captured stdout or stderr was truncated to the configured limit.
     OperationParameters:
       type: object
       additionalProperties: false
@@ -2497,7 +2542,7 @@ components:
           type: string
         type:
           type: string
-          enum: [scan, repository, operation]
+          enum: [scan, repository, operation, resync]
         at:
           $ref: "#/components/schemas/Timestamp"
         repositoryId:

@@ -55,6 +55,10 @@ func (s *Server) createExclusion(w http.ResponseWriter, r *http.Request) {
 		ID: fmt.Sprintf("ex_%d", now.UnixNano()), RootID: root.ID,
 		RelativePath: relativePath, Reason: reason, CreatedAt: now,
 	})
+	if errors.Is(err, store.ErrExclusionExists) {
+		writeProblem(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, err)
 		return

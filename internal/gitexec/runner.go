@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 type Category string
@@ -131,9 +132,16 @@ func (r *Runner) Run(ctx context.Context, request Request) (Result, error) {
 		}
 		return err
 	}
+	// If a descendant escapes the process group and keeps the pipes open,
+	// cmd.Run can block on EOF even after Cancel SIGKILLs the group. WaitDelay
+	// bounds that wait so Run always returns after cancellation/timeout.
+	cmd.WaitDelay = 5 * time.Second
 
-	stdout := newLimitedBuffer(maxStdout)
-	stderr := newLimitedBuffer(maxStderr)
+	// Capture a small margin beyond the reported limit so a credential that
+	// straddles the output boundary is present in full for redaction before the
+	// result is truncated back down to the limit.
+	stdout := newLimitedBuffer(maxStdout + redactionMargin)
+	stderr := newLimitedBuffer(maxStderr + redactionMargin)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
@@ -154,12 +162,30 @@ func (r *Runner) Run(ctx context.Context, request Request) (Result, error) {
 	return result, &Error{Result: result, Cause: err}
 }
 
+// redactionMargin is the number of bytes captured beyond the reported output
+// limit. It lets Redact see a credential that begins just before the limit and
+// ends just after it, so the secret is removed before the result is truncated.
+const redactionMargin = 8 << 10
+
 func redactBounded(raw []byte, limit int, alreadyTruncated bool) ([]byte, bool) {
 	redacted := []byte(Redact(string(raw)))
 	if len(redacted) <= limit {
 		return redacted, alreadyTruncated
 	}
-	return redacted[:limit], true
+	return safeTruncate(redacted, limit), true
+}
+
+// safeTruncate cuts b to at most limit bytes without splitting a UTF-8 rune, so
+// truncation never emits a mangled trailing character.
+func safeTruncate(b []byte, limit int) []byte {
+	if len(b) <= limit {
+		return b
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(b[cut]) {
+		cut--
+	}
+	return b[:cut]
 }
 
 type Error struct {
@@ -204,7 +230,10 @@ func commandEnvironment(extra []string) []string {
 		"LC_ALL=C",
 		"LANG=C",
 	}
-	return mergeEnvironment(base, append(extra, controlled...))
+	// Copy extra before appending so a caller-supplied slice with spare capacity
+	// is never mutated by the append.
+	overrides := append(append([]string(nil), extra...), controlled...)
+	return mergeEnvironment(base, overrides)
 }
 
 func mergeEnvironment(base, overrides []string) []string {

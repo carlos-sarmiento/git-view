@@ -3,11 +3,23 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
+
+// sseHistoryLimit bounds the per-broker replay buffer. Reconnecting clients that
+// present a Last-Event-ID within this window receive the missed events; anything
+// older triggers a resync sentinel instructing the client to refetch.
+const sseHistoryLimit = 256
+
+// sseWriteTimeout bounds a single SSE write/flush so a stalled reader cannot pin
+// the handler goroutine indefinitely.
+const sseWriteTimeout = 10 * time.Second
 
 type Event struct {
 	ID           string    `json:"id"`
@@ -20,6 +32,7 @@ type Event struct {
 type Broker struct {
 	mu          sync.RWMutex
 	subscribers map[uint64]chan Event
+	history     []Event
 	nextID      atomic.Uint64
 	nextEvent   atomic.Uint64
 }
@@ -37,38 +50,92 @@ func (b *Broker) Publish(kind, repositoryID string, payload any) {
 		ID: fmt.Sprintf("event_%d", b.nextEvent.Add(1)), Type: kind,
 		At: time.Now().UTC(), RepositoryID: repositoryID, Payload: payload,
 	}
-	b.mu.RLock()
-	defer b.mu.RUnlock()
+	b.mu.Lock()
+	b.history = append(b.history, event)
+	if len(b.history) > sseHistoryLimit {
+		b.history = append([]Event(nil), b.history[len(b.history)-sseHistoryLimit:]...)
+	}
 	for _, subscriber := range b.subscribers {
 		select {
 		case subscriber <- event:
 		default:
 		}
 	}
+	b.mu.Unlock()
+}
+
+// subscribe registers a live channel and, atomically with respect to Publish,
+// snapshots any events the client missed since lastEventID. complete reports
+// whether the replay slice covers the full gap; when false the caller must emit
+// a resync sentinel because older events have already been evicted.
+func (b *Broker) subscribe(lastEventID uint64) (uint64, chan Event, []Event, bool) {
+	channel := make(chan Event, 64)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	id := b.nextID.Add(1)
+	b.subscribers[id] = channel
+	replay, complete := b.replaySince(lastEventID)
+	return id, channel, replay, complete
+}
+
+func (b *Broker) unsubscribe(id uint64) {
+	b.mu.Lock()
+	delete(b.subscribers, id)
+	b.mu.Unlock()
+}
+
+// replaySince returns the retained events newer than lastEventID. The caller
+// must hold b.mu. complete is false when events between lastEventID and the
+// oldest retained event have already been evicted (an unrecoverable gap).
+func (b *Broker) replaySince(lastEventID uint64) ([]Event, bool) {
+	latest := b.nextEvent.Load()
+	if lastEventID == 0 || lastEventID >= latest {
+		return nil, true
+	}
+	if len(b.history) == 0 {
+		return nil, false
+	}
+	complete := eventNumber(b.history[0].ID) <= lastEventID+1
+	var replay []Event
+	for _, event := range b.history {
+		if eventNumber(event.ID) > lastEventID {
+			replay = append(replay, event)
+		}
+	}
+	return replay, complete
 }
 
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	controller := http.NewResponseController(w)
+	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming is unavailable", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	id := b.nextID.Add(1)
-	channel := make(chan Event, 64)
-	b.mu.Lock()
-	b.subscribers[id] = channel
-	b.mu.Unlock()
-	defer func() {
-		b.mu.Lock()
-		delete(b.subscribers, id)
-		b.mu.Unlock()
-	}()
 
-	_, _ = fmt.Fprint(w, ": gitviewer event stream\n\n")
-	flusher.Flush()
+	lastEventID := eventNumber(r.Header.Get("Last-Event-ID"))
+	id, channel, replay, complete := b.subscribe(lastEventID)
+	defer b.unsubscribe(id)
+
+	if err := writeSSE(controller, w, ": gitviewer event stream\n\n"); err != nil {
+		return
+	}
+	if !complete {
+		if err := writeEvent(controller, w, Event{
+			ID: fmt.Sprintf("event_%d", b.nextEvent.Load()), Type: "resync", At: time.Now().UTC(),
+		}); err != nil {
+			return
+		}
+	} else {
+		for _, event := range replay {
+			if err := writeEvent(controller, w, event); err != nil {
+				return
+			}
+		}
+	}
+
 	heartbeat := time.NewTicker(20 * time.Second)
 	defer heartbeat.Stop()
 	for {
@@ -76,15 +143,49 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
-			_, _ = fmt.Fprint(w, ": heartbeat\n\n")
-			flusher.Flush()
-		case event := <-channel:
-			data, err := json.Marshal(event)
-			if err != nil {
-				continue
+			if err := writeSSE(controller, w, ": heartbeat\n\n"); err != nil {
+				return
 			}
-			_, _ = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", event.ID, event.Type, data)
-			flusher.Flush()
+		case event := <-channel:
+			if err := writeEvent(controller, w, event); err != nil {
+				return
+			}
 		}
 	}
+}
+
+func writeEvent(controller *http.ResponseController, w io.Writer, event Event) error {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return nil
+	}
+	return writeSSE(controller, w, fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n", event.ID, event.Type, data))
+}
+
+// writeSSE bounds a single frame with a write deadline and flushes it. A failure
+// (including a stalled reader hitting the deadline) is reported so the caller can
+// treat it as a disconnect and return.
+func writeSSE(controller *http.ResponseController, w io.Writer, payload string) error {
+	_ = controller.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	if _, err := io.WriteString(w, payload); err != nil {
+		return err
+	}
+	return controller.Flush()
+}
+
+// eventNumber extracts the monotonic counter from an "event_N" identifier,
+// returning 0 for absent or malformed values (a fresh subscription).
+func eventNumber(id string) uint64 {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return 0
+	}
+	if suffix, ok := strings.CutPrefix(id, "event_"); ok {
+		id = suffix
+	}
+	number, err := strconv.ParseUint(id, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return number
 }

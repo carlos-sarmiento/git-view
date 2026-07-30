@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -219,10 +221,9 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/operations", s.listOperations)
 	api.HandleFunc("GET /api/v1/operations/{operationId}", s.getOperation)
 	api.HandleFunc("POST /api/v1/operations/{operationId}/cancel", s.cancelOperation)
-	api.HandleFunc("POST /api/v1/repositories/{repoId}/{operation}", s.runSimpleOperation)
 
 	guardedAPI := security.SecureHeaders(security.BrowserGuard(s.Config.TrustedProxy.Hosts, s.Config.TrustedProxy.Origins, api))
-	spa := security.SecureHeaders(spaHandler(webassets.Files()))
+	spa := security.SecureHeaders(security.BrowserGuard(s.Config.TrustedProxy.Hosts, s.Config.TrustedProxy.Origins, spaHandler(webassets.Files())))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			guardedAPI.ServeHTTP(w, r)
@@ -244,9 +245,13 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if databaseError != nil || dataDirectoryError != nil || s.Config.GitExecutable == "" {
 		status, code = "unhealthy", http.StatusServiceUnavailable
 	}
+	gitMessage := "configured"
+	if s.Config.GitExecutable == "" {
+		gitMessage = "not configured"
+	}
 	writeJSON(w, code, map[string]any{
 		"status": status, "version": s.Version,
-		"git":           map[string]any{"healthy": s.Config.GitExecutable != "", "message": s.Config.GitExecutable},
+		"git":           map[string]any{"healthy": s.Config.GitExecutable != "", "message": gitMessage},
 		"database":      map[string]any{"healthy": databaseError == nil, "message": errorString(databaseError)},
 		"dataDirectory": map[string]any{"healthy": dataDirectoryError == nil, "message": errorString(dataDirectoryError)},
 	})
@@ -547,6 +552,7 @@ func (s *Server) runScan(ctx context.Context, record *scanRecord, roots []config
 				current.Counters.RepositoriesUnchanged = reconciled.Unchanged
 				current.Counters.RepositoriesStale = reconciled.Stale
 			})
+			s.pruneStaleWatchers(context.Background())
 		}
 	}
 
@@ -913,7 +919,7 @@ func (s *Server) fileContent(w http.ResponseWriter, r *http.Request) {
 		Source: r.URL.Query().Get("source"), Revision: r.URL.Query().Get("revision"),
 	})
 	if err != nil {
-		writeProblem(w, http.StatusBadRequest, err)
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, content)
@@ -939,7 +945,7 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request) {
 	}
 	diff, err := s.Git.DiffWithOptions(r.Context(), repo, r.URL.Query().Get("path"), baseline, gitservice.DiffOptions{Expanded: expanded})
 	if err != nil {
-		writeProblem(w, http.StatusBadRequest, err)
+		writeReadError(w, err)
 		return
 	}
 	if !expanded {
@@ -1020,27 +1026,6 @@ func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
 	record, err := s.Operations.Cancel(r.PathValue("operationId"))
 	if err != nil {
 		writeProblem(w, http.StatusConflict, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, record)
-}
-
-func (s *Server) runSimpleOperation(w http.ResponseWriter, r *http.Request) {
-	repo, ok := s.loadRepo(w, r)
-	if !ok {
-		return
-	}
-	kind := r.PathValue("operation")
-	args := map[string][]string{
-		"fetch": {"fetch"}, "pull": {"pull", "--no-edit"}, "push": {"push"},
-	}[kind]
-	if len(args) == 0 {
-		writeProblem(w, http.StatusNotFound, errors.New("operation endpoint is not implemented"))
-		return
-	}
-	record, err := s.Git.EnqueueGit(repo, kind, args, true, map[string]any{})
-	if err != nil {
-		writeProblem(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, record)
@@ -1253,6 +1238,42 @@ func (s *Server) watchRepository(repo repository.Repository) {
 	}
 }
 
+// pruneStaleWatchers stops polling and releases the per-repository bookkeeping
+// (watch state, health, and cached status) for repositories that are no longer
+// active, so these maps and the poller do not grow without bound as
+// repositories are removed or go stale across rescans.
+func (s *Server) pruneStaleWatchers(ctx context.Context) {
+	if s.Poller == nil {
+		return
+	}
+	summaries, err := s.Store.ListRepositories(ctx, true)
+	if err != nil {
+		return
+	}
+	active := make(map[string]struct{}, len(summaries))
+	for _, summary := range summaries {
+		if !summary.Repository.Stale {
+			active[summary.Repository.ID] = struct{}{}
+		}
+	}
+	s.watchMu.Lock()
+	stale := make([]string, 0)
+	for id := range s.watched {
+		if _, ok := active[id]; !ok {
+			stale = append(stale, id)
+		}
+	}
+	for _, id := range stale {
+		delete(s.watched, id)
+		delete(s.watchHealth, id)
+	}
+	s.watchMu.Unlock()
+	for _, id := range stale {
+		s.Poller.Stop(id)
+		s.invalidateRepositoryStatus(id)
+	}
+}
+
 func (s *Server) publishRepositoryInvalidation(source repository.Repository, invalidation watcher.Invalidation) {
 	s.invalidateRepositoryStatus(source.ID)
 	if s.coalesceRepositoryInvalidation(source.CommonGitDir, time.Now()) {
@@ -1315,11 +1336,23 @@ func (s *Server) cachedRepositoryStatus(ctx context.Context, repo repository.Rep
 		}
 		s.statusMu.Unlock()
 
-		status, err := reader(ctx, repo)
+		// Detach the shared read from the initiating caller's context so a single
+		// client disconnecting cannot poison every coalesced waiter. The Git
+		// operation timeout still bounds the read.
+		readCtx := context.WithoutCancel(ctx)
+		var cancel context.CancelFunc
+		if s.Config.GitOperationTimeout > 0 {
+			readCtx, cancel = context.WithTimeout(readCtx, s.Config.GitOperationTimeout)
+		}
+		status, err := reader(readCtx, repo)
+		if cancel != nil {
+			cancel()
+		}
 		s.statusMu.Lock()
 		call.status = status
 		call.err = err
-		if err == nil && !call.invalidated {
+		invalidated := call.invalidated
+		if err == nil && !invalidated {
 			if s.statusCache == nil {
 				s.statusCache = make(map[string]repositoryStatusCacheEntry)
 			}
@@ -1328,6 +1361,9 @@ func (s *Server) cachedRepositoryStatus(ctx context.Context, repo repository.Rep
 		delete(s.statusInFlight, repo.ID)
 		close(call.done)
 		s.statusMu.Unlock()
+		if invalidated {
+			continue
+		}
 		return status, err
 	}
 }
@@ -1415,16 +1451,47 @@ func spaHandler(files fs.FS) http.Handler {
 	})
 }
 
+const maximumRequestBytes = 1 << 20
+
+// decodeJSON strictly decodes a required JSON request body.
 func decodeJSON(r *http.Request, destination any) error {
-	const maximumRequestBytes = 1 << 20
+	raw, err := readLimitedBody(r)
+	if err != nil {
+		return err
+	}
+	return decodeJSONBody(r.Header.Get("Content-Type"), raw, destination)
+}
+
+// decodeOptionalJSON behaves like decodeJSON but treats an empty body as an
+// absent value (leaving destination at its zero value), independent of whether
+// the client used Content-Length or chunked transfer encoding.
+func decodeOptionalJSON(r *http.Request, destination any) error {
+	raw, err := readLimitedBody(r)
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	return decodeJSONBody(r.Header.Get("Content-Type"), raw, destination)
+}
+
+func readLimitedBody(r *http.Request) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maximumRequestBytes+1))
 	if err != nil {
-		return fmt.Errorf("read JSON request: %w", err)
+		return nil, fmt.Errorf("read JSON request: %w", err)
 	}
 	if len(raw) > maximumRequestBytes {
-		return errors.New("json request exceeds 1 MiB")
+		return nil, errors.New("json request exceeds 1 MiB")
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	return raw, nil
+}
+
+func decodeJSONBody(contentType string, raw []byte, destination any) error {
+	if mediaType, _, err := mime.ParseMediaType(contentType); err != nil || mediaType != "application/json" {
+		return errors.New("request Content-Type must be application/json")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(destination); err != nil {
 		return fmt.Errorf("invalid JSON request: %w", err)
@@ -1445,13 +1512,58 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+// writeReadError maps a failure from a path- or ref-scoped read endpoint
+// (file content, diff, commit detail/diff) to a consistent client-error status:
+// a missing path becomes 404, and any other read failure — an escaped or invalid
+// path, an unknown revision or sha — becomes 400, since these endpoints are
+// driven by caller-supplied selectors. Cleanly separating a genuine internal Git
+// failure from bad input here would require the gitservice package to return
+// typed sentinel errors (a cross-package change); until then these endpoints
+// stay uniformly 4xx as they were before.
+func writeReadError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, security.ErrPathNotFound) || errors.Is(err, fs.ErrNotExist):
+		writeProblem(w, http.StatusNotFound, err)
+	default:
+		writeProblem(w, http.StatusBadRequest, err)
+	}
+}
+
 func writeProblem(w http.ResponseWriter, status int, err error) {
+	detail := err.Error()
+	// Server-side failures may embed internal paths, database driver text, or Git
+	// stderr. Log the specifics and return a generic detail; client (4xx) errors
+	// remain descriptive so callers can correct their request.
+	if status >= http.StatusInternalServerError {
+		slog.Error("request failed", "status", status, "error", err)
+		detail = http.StatusText(status)
+	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"type": "about:blank", "status": status,
-		"title": http.StatusText(status), "detail": err.Error(),
+		"title": http.StatusText(status), "detail": detail,
 	})
+}
+
+// writeMutationError maps an operation-enqueue failure to an HTTP status.
+// operations.ErrQueueFull is transient per-repository backpressure rather than a
+// bad request or an internal fault, so it becomes 503 with a Retry-After hint
+// and a descriptive (non-sensitive) detail telling the client to back off and
+// retry; every other failure stays a 400 as before.
+func writeMutationError(w http.ResponseWriter, err error) {
+	if errors.Is(err, operations.ErrQueueFull) {
+		w.Header().Set("Retry-After", "1")
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"type": "about:blank", "status": http.StatusServiceUnavailable,
+			"title":  http.StatusText(http.StatusServiceUnavailable),
+			"detail": "the repository's operation queue is full; retry shortly",
+		})
+		return
+	}
+	writeProblem(w, http.StatusBadRequest, err)
 }
 
 func directoryAvailable(path string) error {

@@ -38,12 +38,9 @@ func (s *Store) ReconcileRepositories(ctx context.Context, scannedRootIDs []stri
 
 	result := ReconcileResult{}
 	for _, rootID := range scannedRootIDs {
-		res, err := tx.ExecContext(ctx, "UPDATE repositories SET stale = 1 WHERE root_id = ? AND stale = 0", rootID)
-		if err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE repositories SET stale = 1 WHERE root_id = ? AND stale = 0", rootID); err != nil {
 			return result, fmt.Errorf("mark root %q repositories stale: %w", rootID, err)
 		}
-		count, _ := res.RowsAffected()
-		result.Stale += int(count)
 	}
 
 	for _, repo := range repositories {
@@ -84,11 +81,24 @@ func (s *Store) ReconcileRepositories(ctx context.Context, scannedRootIDs []stri
 		}
 	}
 
-	var stale int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM repositories WHERE stale = 1").Scan(&stale); err != nil {
-		return result, fmt.Errorf("count stale repositories: %w", err)
+	// Report only repositories that went missing under the roots this pass
+	// actually scanned. Counting every stale row would fold in repositories
+	// under roots that were not part of this reconcile.
+	if len(scannedRootIDs) > 0 {
+		placeholders := make([]string, len(scannedRootIDs))
+		countArgs := make([]any, len(scannedRootIDs))
+		for i, rootID := range scannedRootIDs {
+			placeholders[i] = "?"
+			countArgs[i] = rootID
+		}
+		var stale int
+		countQuery := "SELECT COUNT(*) FROM repositories WHERE stale = 1 AND root_id IN (" +
+			strings.Join(placeholders, ", ") + ")"
+		if err := tx.QueryRowContext(ctx, countQuery, countArgs...).Scan(&stale); err != nil {
+			return result, fmt.Errorf("count stale repositories: %w", err)
+		}
+		result.Stale = stale
 	}
-	result.Stale = stale
 	if err := tx.Commit(); err != nil {
 		return result, fmt.Errorf("commit repository reconciliation: %w", err)
 	}
@@ -207,9 +217,21 @@ func (s *Store) UpdateRepositoryMetadata(ctx context.Context, repositoryID strin
 	return nil
 }
 
+// storedTimeLayout is a fixed-width UTC layout with a full nine-digit fraction.
+// Unlike time.RFC3339Nano it never drops the fractional part, so persisted
+// timestamps sort correctly under lexicographic (text) comparison as well as
+// numerically and via SQLite's julianday(). Values remain parseable with
+// time.RFC3339Nano. The literal trailing "Z" avoids relying on Go's zone token
+// for the always-UTC values this store writes.
+const storedTimeLayout = "2006-01-02T15:04:05.000000000"
+
+func formatStoredTime(value time.Time) string {
+	return value.UTC().Format(storedTimeLayout) + "Z"
+}
+
 func formatTime(value time.Time) string {
 	if value.IsZero() {
 		value = time.Now().UTC()
 	}
-	return value.UTC().Format(time.RFC3339Nano)
+	return formatStoredTime(value)
 }

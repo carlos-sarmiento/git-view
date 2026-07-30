@@ -299,9 +299,9 @@ func (s Service) CreateBranch(ctx context.Context, repo repository.Repository, r
 	if err != nil {
 		return operations.Record{}, err
 	}
-	args := []string{"branch", request.Name, sourceOID}
+	args := []string{"branch", "--", request.Name, sourceOID}
 	if request.Checkout {
-		args = []string{"switch", "-c", request.Name, sourceOID}
+		args = []string{"switch", "-c", request.Name, "--", sourceOID}
 	}
 	return s.EnqueueGit(repo, "create_branch", args, false, request)
 }
@@ -310,7 +310,7 @@ func (s Service) Checkout(ctx context.Context, repo repository.Repository, branc
 	if err := s.requireLocalBranch(ctx, repo, branch); err != nil {
 		return operations.Record{}, err
 	}
-	return s.EnqueueGit(repo, "checkout", []string{"switch", branch}, false, map[string]string{"branch": branch})
+	return s.EnqueueGit(repo, "checkout", []string{"switch", "--", branch}, false, map[string]string{"branch": branch})
 }
 
 func (s Service) ContinueOperation(ctx context.Context, repo repository.Repository) (operations.Record, error) {
@@ -637,5 +637,6 @@ func operationResult(result gitexec.Result, err error) operations.Result {
 	return operations.Result{
 		DisplayCommand: result.DisplayCommand, Stdout: string(result.Stdout), Stderr: string(result.Stderr),
 		ExitCode: result.ExitCode, FailureCategory: failureCategory(result, err), FollowUpRequired: err != nil,
+		OutputTruncated: result.StdoutTruncated || result.StderrTruncated,
 	}
 }

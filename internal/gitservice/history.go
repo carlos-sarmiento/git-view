@@ -98,8 +98,9 @@ func (s Service) History(ctx context.Context, repo repository.Repository, option
 
 	format := "%H%x00%h%x00%s%x00%b%x00%an%x00%aI%x00%P%x00%D%x00%x1e"
 	args := []string{
-		"log", "--topo-order", "--date=iso-strict", "--pretty=format:" + format,
+		"log", "--topo-order", "--decorate=full", "--date=iso-strict", "--pretty=format:" + format,
 		"--skip=" + strconv.Itoa(cursor.Offset), "--max-count=" + strconv.Itoa(pageSize+1),
+		"--end-of-options",
 	}
 	args = append(args, cursor.Roots...)
 	result, err := s.Runner.Run(ctx, gitexec.Request{
@@ -117,6 +118,10 @@ func (s Service) History(ctx context.Context, repo repository.Repository, option
 	for index := range items {
 		items[index].Lane, frontier = assignCommitLane(frontier, items[index].SHA, items[index].Parents)
 	}
+	// Classification is recomputed for each page rather than cached across pages
+	// (the service is stateless per request and the cursor is client-supplied).
+	// For normal divergence the single rev-list below is cheap; a persistent
+	// cache keyed by current/upstream OIDs would be the next optimization.
 	if cursor.CurrentOID != "" && cursor.UpstreamOID != "" && cursor.CurrentOID != cursor.UpstreamOID {
 		if err := s.classifyHistory(ctx, repo, items, cursor.CurrentOID, cursor.UpstreamOID); err != nil {
 			return HistoryPage{}, err
@@ -297,39 +302,61 @@ func (s Service) classifyHistory(ctx context.Context, repo repository.Repository
 	return nil
 }
 
+// classifyVisibleHistoryByAncestry bounds the work when the full
+// symmetric-difference listing was truncated by a very large divergence. It
+// issues two rev-list membership queries per page — independent of page size,
+// replacing the previous two subprocesses per commit. A visible commit not
+// reachable from upstream is outgoing; one not reachable from current is
+// incoming. Under extreme divergence a membership walk may itself truncate,
+// leaving the deepest commits unclassified (no badge) rather than mislabeled.
 func (s Service) classifyVisibleHistoryByAncestry(ctx context.Context, repo repository.Repository, commits []Commit, currentOID, upstreamOID string) error {
+	shas := make([]string, len(commits))
 	for index := range commits {
-		inCurrent, err := s.isAncestor(ctx, repo, commits[index].SHA, currentOID)
-		if err != nil {
-			return err
-		}
-		inUpstream, err := s.isAncestor(ctx, repo, commits[index].SHA, upstreamOID)
-		if err != nil {
-			return err
-		}
+		shas[index] = commits[index].SHA
+	}
+	outgoing, err := s.unreachableSubset(ctx, repo, shas, upstreamOID)
+	if err != nil {
+		return err
+	}
+	incoming, err := s.unreachableSubset(ctx, repo, shas, currentOID)
+	if err != nil {
+		return err
+	}
+	for index := range commits {
 		switch {
-		case inCurrent && !inUpstream:
+		case outgoing[commits[index].SHA]:
 			commits[index].State = "outgoing"
-		case inUpstream && !inCurrent:
+		case incoming[commits[index].SHA]:
 			commits[index].State = "incoming"
 		}
 	}
 	return nil
 }
 
-func (s Service) isAncestor(ctx context.Context, repo repository.Repository, ancestor, descendant string) (bool, error) {
-	_, err := s.Runner.Run(ctx, gitexec.Request{
-		Category: gitexec.Category("history"), Repository: repo.ID, Dir: repo.WorktreePath,
-		Args: []string{"merge-base", "--is-ancestor", ancestor, descendant},
+// unreachableSubset returns the subset of the requested commit OIDs that are not
+// reachable from tip, using a single rev-list. The OIDs come straight from git
+// log output (full hex), so they cannot be option-like. Ancestors that git also
+// emits are ignored — only the requested OIDs are considered.
+func (s Service) unreachableSubset(ctx context.Context, repo repository.Repository, shas []string, tip string) (map[string]bool, error) {
+	requested := make(map[string]struct{}, len(shas))
+	for _, sha := range shas {
+		requested[sha] = struct{}{}
+	}
+	args := append([]string{"rev-list", "--no-walk=unsorted"}, shas...)
+	args = append(args, "--not", tip)
+	result, err := s.Runner.Run(ctx, gitexec.Request{
+		Category: gitexec.Category("history"), Repository: repo.ID, Dir: repo.WorktreePath, Args: args,
 	})
-	if err == nil {
-		return true, nil
+	if err != nil {
+		return nil, err
 	}
-	var runErr *gitexec.Error
-	if errors.As(err, &runErr) && runErr.Result.ExitCode == 1 {
-		return false, nil
+	unreachable := make(map[string]bool, len(shas))
+	for _, line := range strings.Fields(string(result.Stdout)) {
+		if _, ok := requested[line]; ok {
+			unreachable[line] = true
+		}
 	}
-	return false, err
+	return unreachable, nil
 }
 
 func (s Service) CommitDetail(ctx context.Context, repo repository.Repository, sha string) (CommitDetails, error) {
@@ -340,7 +367,7 @@ func (s Service) CommitDetail(ctx context.Context, repo repository.Repository, s
 	format := "%H%x00%h%x00%s%x00%b%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%P%x00%D"
 	metadata, err := s.Runner.Run(ctx, gitexec.Request{
 		Category: gitexec.Category("commit_detail"), Repository: repo.ID, Dir: repo.WorktreePath,
-		Args: []string{"show", "-s", "--date=iso-strict", "--format=" + format, sha},
+		Args: []string{"show", "-s", "--decorate=full", "--date=iso-strict", "--format=" + format, sha},
 	})
 	if err != nil {
 		return CommitDetails{}, err
@@ -446,6 +473,11 @@ func (s Service) commitFiles(ctx context.Context, repo repository.Repository, sh
 	return files, nil
 }
 
+// parseCommitRefs interprets the %D ref decoration produced with
+// --decorate=full, where every ref carries its full path. Remote-tracking refs
+// are identified by the refs/remotes/ namespace rather than by guessing from a
+// slash, which previously mislabeled slashed local branches (e.g. feature/x) as
+// remote.
 func parseCommitRefs(raw string) []Ref {
 	refs := make([]Ref, 0)
 	for _, rawRef := range strings.Split(raw, ",") {
@@ -454,14 +486,29 @@ func parseCommitRefs(raw string) []Ref {
 			continue
 		}
 		kind := "local"
-		if strings.HasPrefix(name, "HEAD -> ") {
+		switch {
+		case strings.HasPrefix(name, "HEAD -> "):
 			name = strings.TrimPrefix(name, "HEAD -> ")
 			kind = "head"
-		} else if strings.HasPrefix(name, "tag: ") {
+		case name == "HEAD":
+			kind = "head"
+		case strings.HasPrefix(name, "tag: "):
 			name = strings.TrimPrefix(name, "tag: ")
 			kind = "tag"
-		} else if strings.Contains(name, "/") {
-			kind = "remote"
+		}
+		switch {
+		case strings.HasPrefix(name, "refs/remotes/"):
+			name = strings.TrimPrefix(name, "refs/remotes/")
+			if kind == "local" {
+				kind = "remote"
+			}
+		case strings.HasPrefix(name, "refs/heads/"):
+			name = strings.TrimPrefix(name, "refs/heads/")
+		case strings.HasPrefix(name, "refs/tags/"):
+			name = strings.TrimPrefix(name, "refs/tags/")
+			if kind == "local" {
+				kind = "tag"
+			}
 		}
 		refs = append(refs, Ref{Name: name, Kind: kind})
 	}
@@ -477,6 +524,9 @@ func parseNameStatus(raw []byte) ([]CommitFileChange, error) {
 		if part == "" {
 			continue
 		}
+		// With -z the status is its own NUL-delimited field, so hasPath is always
+		// false here; the tab-split branch only guards a hypothetical non-`-z`
+		// caller.
 		status, path, hasPath := strings.Cut(part, "\t")
 		if !hasPath {
 			status = part

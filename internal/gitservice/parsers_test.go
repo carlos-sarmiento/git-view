@@ -2,6 +2,26 @@ package gitservice
 
 import "testing"
 
+func TestParseCommitRefsClassifiesFullDecoration(t *testing.T) {
+	refs := parseCommitRefs("HEAD -> refs/heads/release/2.0, tag: refs/tags/v1, refs/heads/feature/x, refs/remotes/origin/main, refs/remotes/origin/feature/y")
+	kinds := make(map[string]string, len(refs))
+	for _, ref := range refs {
+		kinds[ref.Name] = ref.Kind
+	}
+	want := map[string]string{
+		"release/2.0":      "head",
+		"v1":               "tag",
+		"feature/x":        "local",
+		"origin/main":      "remote",
+		"origin/feature/y": "remote",
+	}
+	for name, kind := range want {
+		if kinds[name] != kind {
+			t.Fatalf("ref %q classified as %q, want %q (all=%+v)", name, kinds[name], kind, refs)
+		}
+	}
+}
+
 func TestParseUnifiedDiffTracksLineNumbers(t *testing.T) {
 	raw := []byte("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-old\n+new\n same\n")
 	diff := parseUnifiedDiff("a", "unstaged", raw)

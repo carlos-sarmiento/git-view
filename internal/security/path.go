@@ -8,7 +8,10 @@ import (
 	"strings"
 )
 
-var ErrPathEscape = errors.New("path escapes repository root")
+var (
+	ErrPathEscape   = errors.New("path escapes repository root")
+	ErrPathNotFound = errors.New("path does not exist")
+)
 
 // ResolveExisting returns the canonical path for an existing repository entry
 // only when it remains inside the canonical working tree. Symlinks may exist,
@@ -29,7 +32,7 @@ func ResolveExisting(root, requested string) (string, error) {
 	canonicalCandidate, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("path does not exist: %w", err)
+			return "", fmt.Errorf("%w: %w", ErrPathNotFound, err)
 		}
 		return "", fmt.Errorf("canonicalize requested path: %w", err)
 	}

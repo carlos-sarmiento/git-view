@@ -248,6 +248,8 @@ func validate(raw rawConfig, access func(string, uint32) error) (Config, error) 
 			relative, err := filepath.Rel(rootPath, candidate)
 			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 				problems = append(problems, fmt.Sprintf("exclusions[%d].path must remain inside its configured root", index))
+			} else if relative == "." {
+				problems = append(problems, fmt.Sprintf("exclusions[%d].path must name a subpath within its configured root, not the root itself", index))
 			}
 		}
 	}

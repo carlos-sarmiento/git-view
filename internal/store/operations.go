@@ -28,9 +28,9 @@ func (s *Store) SaveOperation(ctx context.Context, record operations.Record) err
 		INSERT INTO operations (
 			id, repository_id, common_git_dir, kind, parameters_json, state,
 			created_at, started_at, completed_at, display_command, stdout, stderr,
-			exit_code, failure_category, state_before_json, state_after_json,
-			follow_up_required, cancellable
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			output_truncated, exit_code, failure_category, state_before_json,
+			state_after_json, follow_up_required, cancellable
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			state = excluded.state,
 			started_at = excluded.started_at,
@@ -38,6 +38,7 @@ func (s *Store) SaveOperation(ctx context.Context, record operations.Record) err
 			display_command = excluded.display_command,
 			stdout = excluded.stdout,
 			stderr = excluded.stderr,
+			output_truncated = excluded.output_truncated,
 			exit_code = excluded.exit_code,
 			failure_category = excluded.failure_category,
 			state_before_json = excluded.state_before_json,
@@ -46,7 +47,7 @@ func (s *Store) SaveOperation(ctx context.Context, record operations.Record) err
 			cancellable = excluded.cancellable`,
 		record.ID, record.RepositoryID, record.CommonGitDir, record.Kind, string(parameters), record.State,
 		formatTime(record.CreatedAt), nullableTime(record.StartedAt), nullableTime(record.CompletedAt),
-		mustJSON(record.DisplayCommand), record.Stdout, record.Stderr, record.ExitCode,
+		mustJSON(record.DisplayCommand), record.Stdout, record.Stderr, record.OutputTruncated, record.ExitCode,
 		record.FailureCategory, snapshotJSON(record.StateBefore), snapshotJSON(record.StateAfter),
 		record.FollowUpRequired, record.Cancellable,
 	)
@@ -63,8 +64,8 @@ func (s *Store) ListOperations(ctx context.Context, limit int) ([]operations.Rec
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, repository_id, common_git_dir, kind, parameters_json, state,
 		       created_at, started_at, completed_at, display_command, stdout, stderr,
-		       exit_code, failure_category, state_before_json, state_after_json,
-		       follow_up_required, cancellable
+		       output_truncated, exit_code, failure_category, state_before_json,
+		       state_after_json, follow_up_required, cancellable
 		FROM operations ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list operations: %w", err)
@@ -79,7 +80,7 @@ func (s *Store) ListOperations(ctx context.Context, limit int) ([]operations.Rec
 		if err := rows.Scan(
 			&record.ID, &record.RepositoryID, &record.CommonGitDir, &record.Kind,
 			&parameters, &record.State, &createdAt, &startedAt, &completedAt,
-			&displayCommand, &record.Stdout, &record.Stderr, &exitCode,
+			&displayCommand, &record.Stdout, &record.Stderr, &record.OutputTruncated, &exitCode,
 			&record.FailureCategory, &stateBefore, &stateAfter,
 			&record.FollowUpRequired, &record.Cancellable,
 		); err != nil {
@@ -126,8 +127,8 @@ func (s *Store) GetOperation(ctx context.Context, id string) (operations.Record,
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, repository_id, common_git_dir, kind, parameters_json, state,
 		       created_at, started_at, completed_at, display_command, stdout, stderr,
-		       exit_code, failure_category, state_before_json, state_after_json,
-		       follow_up_required, cancellable
+		       output_truncated, exit_code, failure_category, state_before_json,
+		       state_after_json, follow_up_required, cancellable
 		FROM operations WHERE id = ?`, id)
 	var record operations.Record
 	var parameters, displayCommand, createdAt, stateBefore, stateAfter string
@@ -136,7 +137,7 @@ func (s *Store) GetOperation(ctx context.Context, id string) (operations.Record,
 	if err := row.Scan(
 		&record.ID, &record.RepositoryID, &record.CommonGitDir, &record.Kind,
 		&parameters, &record.State, &createdAt, &startedAt, &completedAt,
-		&displayCommand, &record.Stdout, &record.Stderr, &exitCode,
+		&displayCommand, &record.Stdout, &record.Stderr, &record.OutputTruncated, &exitCode,
 		&record.FailureCategory, &stateBefore, &stateAfter,
 		&record.FollowUpRequired, &record.Cancellable,
 	); err != nil {
@@ -263,7 +264,7 @@ func (s *Store) DeleteOperationsBefore(ctx context.Context, cutoff time.Time) (i
 	result, err := s.db.ExecContext(ctx, `
 		DELETE FROM operations
 		WHERE julianday(created_at) < julianday(?) AND state IN (?, ?, ?)`,
-		cutoff.UTC().Format(time.RFC3339Nano),
+		formatStoredTime(cutoff),
 		operations.StateSucceeded, operations.StateFailed, operations.StateCancelled,
 	)
 	if err != nil {
@@ -280,7 +281,7 @@ func nullableTime(value *time.Time) any {
 	if value == nil {
 		return nil
 	}
-	return value.UTC().Format(time.RFC3339Nano)
+	return formatStoredTime(*value)
 }
 
 func mustJSON(value any) string {

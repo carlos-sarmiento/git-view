@@ -53,6 +53,26 @@ func TestRunnerBoundsOutput(t *testing.T) {
 	}
 }
 
+func TestRedactBoundedRedactsCredentialStraddlingLimit(t *testing.T) {
+	const maxStdout = 32
+	// prefix=13 places "user:secret" inside the 32-byte display limit but the
+	// terminating "@" just beyond it: without the capture margin the credential
+	// URL pattern (which needs the "@") would never match and the secret would
+	// survive truncation.
+	buffer := newLimitedBuffer(maxStdout + redactionMargin)
+	prefix := strings.Repeat("x", 13)
+	if _, err := buffer.Write([]byte(prefix + "https://user:secret@example.test/repo.git\n")); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := redactBounded(buffer.Bytes(), maxStdout, buffer.Truncated())
+	if strings.Contains(string(out), "secret") {
+		t.Fatalf("credential straddling the output limit was not redacted: %q", out)
+	}
+	if len(out) > maxStdout {
+		t.Fatalf("bounded output exceeded the limit: len=%d", len(out))
+	}
+}
+
 func TestRunnerTimesOutAndTerminatesProcessGroup(t *testing.T) {
 	runner := testRunner(t, 100*time.Millisecond)
 	result, err := runner.Run(context.Background(), Request{

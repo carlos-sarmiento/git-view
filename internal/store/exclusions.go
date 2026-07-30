@@ -6,7 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	sqlite "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
+
+// ErrExclusionExists reports that an exclusion for the same root and relative
+// path already exists, letting callers surface a conflict instead of a generic
+// failure.
+var ErrExclusionExists = errors.New("discovery exclusion already exists for this root and path")
 
 type Exclusion struct {
 	ID           string    `json:"id"`
@@ -28,9 +36,21 @@ func (s *Store) CreateExclusion(ctx context.Context, exclusion Exclusion) (Exclu
 		VALUES (?, ?, ?, ?, ?)`, exclusion.ID, exclusion.RootID, exclusion.RelativePath,
 		exclusion.Reason, formatTime(exclusion.CreatedAt))
 	if err != nil {
+		if isUniqueViolation(err) {
+			return Exclusion{}, ErrExclusionExists
+		}
 		return Exclusion{}, fmt.Errorf("create discovery exclusion: %w", err)
 	}
 	return exclusion, nil
+}
+
+// isUniqueViolation reports whether err is a SQLite UNIQUE-constraint failure.
+func isUniqueViolation(err error) bool {
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) {
+		return sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+	}
+	return false
 }
 
 func (s *Store) ListExclusions(ctx context.Context) ([]Exclusion, error) {

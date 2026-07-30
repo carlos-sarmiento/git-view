@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -92,12 +93,19 @@ func run(args []string) error {
 	scanner := discovery.Scanner{Inspector: repository.IdentityInspector{Runner: runner}, Concurrency: 8}
 	api := httpapi.New(cfg, database, scanner, git, operationManager, version)
 	defer api.Close()
+
+	// Derive every request context from a cancelable base so shutdown can end
+	// long-lived streams (SSE) instead of waiting for the shutdown deadline.
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddress,
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 	}
+	httpServer.RegisterOnShutdown(cancelBase)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

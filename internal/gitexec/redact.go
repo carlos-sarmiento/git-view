@@ -14,6 +14,12 @@ var (
 // Redact removes credentials and common sensitive query values from Git
 // output and display arguments. It intentionally preserves hosts and paths so
 // failures remain actionable.
+//
+// Only scheme-based URLs (scheme://user:pass@host) are redacted. scp-style SSH
+// remotes (git@host:org/repo.git) are left untouched: they have no password
+// field, their username is the non-secret transport user, and rewriting an
+// opaque host:path form risks corrupting a legitimate local path. This mirrors
+// the deliberate no-op in security.redactSCPStyle.
 func Redact(value string) string {
 	value = credentialURLPattern.ReplaceAllString(value, `${1}[REDACTED]@`)
 	value = sensitiveQueryPattern.ReplaceAllString(value, `${1}[REDACTED]`)

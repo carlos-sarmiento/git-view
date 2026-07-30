@@ -171,6 +171,61 @@ func TestHistoryClassifiesIncomingAndOutgoingCommits(t *testing.T) {
 	}
 }
 
+func TestHistoryClassifiesSlashedLocalBranchAsLocal(t *testing.T) {
+	fixture := newServiceFixture(t)
+	fixture.git("branch", "feature/x")
+	page, err := fixture.service.History(context.Background(), fixture.repo, HistoryOptions{PageSize: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *Ref
+	for index := range page.Items {
+		for refIndex := range page.Items[index].Refs {
+			if page.Items[index].Refs[refIndex].Name == "feature/x" {
+				found = &page.Items[index].Refs[refIndex]
+			}
+		}
+	}
+	if found == nil || found.Kind != "local" {
+		t.Fatalf("slashed local branch ref = %+v, want kind local", found)
+	}
+}
+
+func TestIndexFileSourceReadsStageZeroForColonNamedFile(t *testing.T) {
+	fixture := newServiceFixture(t)
+	// A filename beginning with "1:" collides with the ":<n>:path" gitrevision
+	// form unless the index source pins stage 0 explicitly.
+	writeFixtureFile(t, fixture.repo.WorktreePath, "1:weird.txt", "real index content\n")
+	fixture.git("add", "--", "1:weird.txt")
+	content, err := fixture.service.FileWithOptions(context.Background(), fixture.repo, "1:weird.txt", FileOptions{Source: "index"})
+	if err != nil {
+		t.Fatalf("index source failed for colon-named file: %v", err)
+	}
+	if content.Content != "real index content\n" || content.Binary {
+		t.Fatalf("index source read the wrong object: %+v", content)
+	}
+}
+
+func TestBinaryDetectionIgnoresDisplayLimit(t *testing.T) {
+	fixture := newServiceFixture(t)
+	fixture.service.MaximumFileBytes = 2
+	// The first NUL sits past the 2-byte display limit; detection must still see
+	// it for both the working-tree and index sources.
+	if err := os.WriteFile(filepath.Join(fixture.repo.WorktreePath, "wide.bin"), []byte{'A', 'B', 'C', 'D', 0, 'E'}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixture.git("add", "--", "wide.bin")
+	for _, source := range []string{"working-tree", "index"} {
+		content, err := fixture.service.FileWithOptions(context.Background(), fixture.repo, "wide.bin", FileOptions{Source: source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !content.Binary || content.Encoding != "base64" {
+			t.Fatalf("%s source read binary content as text: %+v", source, content)
+		}
+	}
+}
+
 func TestHistoryRejectsInvalidCursorAndCursorBranchMismatch(t *testing.T) {
 	fixture := newServiceFixture(t)
 	writeFixtureFile(t, fixture.repo.WorktreePath, "next.txt", "next\n")

@@ -608,3 +608,22 @@ func createMergeConflict(t *testing.T, fixture *serviceFixture) {
 		t.Fatalf("merge unexpectedly succeeded: %s", output)
 	}
 }
+
+func TestOperationResultPropagatesOutputTruncation(t *testing.T) {
+	cases := []struct {
+		name   string
+		result gitexec.Result
+		want   bool
+	}{
+		{name: "untruncated", result: gitexec.Result{}, want: false},
+		{name: "stdout truncated", result: gitexec.Result{StdoutTruncated: true}, want: true},
+		{name: "stderr truncated", result: gitexec.Result{StderrTruncated: true}, want: true},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := operationResult(testCase.result, nil).OutputTruncated; got != testCase.want {
+				t.Fatalf("OutputTruncated = %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}

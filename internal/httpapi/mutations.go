@@ -105,7 +105,7 @@ func (s *Server) commitDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	detail, err := s.Git.CommitDetail(r.Context(), repo, r.PathValue("sha"))
 	if err != nil {
-		writeProblem(w, http.StatusBadRequest, err)
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, detail)
@@ -118,7 +118,7 @@ func (s *Server) commitDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	diff, err := s.Git.CommitDiff(r.Context(), repo, r.PathValue("sha"), r.URL.Query().Get("path"))
 	if err != nil {
-		writeProblem(w, http.StatusBadRequest, err)
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.boundedDiff(diff))
@@ -132,7 +132,7 @@ func (s *Server) fetch(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Remote string `json:"remote"`
 	}
-	if r.ContentLength != 0 && !decodeMutation(w, r, &request) {
+	if !decodeOptionalMutation(w, r, &request) {
 		return
 	}
 	record, err := s.Git.Fetch(r.Context(), repo, request.Remote)
@@ -187,7 +187,7 @@ func (s *Server) syncRepository(w http.ResponseWriter, r *http.Request) {
 	}
 	records, err := s.Git.Sync(repo, gitservice.PullRequest{Mode: request.PullMode})
 	if err != nil {
-		writeProblem(w, http.StatusBadRequest, err)
+		writeMutationError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, records)
@@ -284,9 +284,18 @@ func decodeMutation(w http.ResponseWriter, r *http.Request, destination any) boo
 	return true
 }
 
+// decodeOptionalMutation decodes a mutation body that may be omitted entirely.
+func decodeOptionalMutation(w http.ResponseWriter, r *http.Request, destination any) bool {
+	if err := decodeOptionalJSON(r, destination); err != nil {
+		writeProblem(w, http.StatusBadRequest, err)
+		return false
+	}
+	return true
+}
+
 func writeOperation(w http.ResponseWriter, record any, err error) {
 	if err != nil {
-		writeProblem(w, http.StatusBadRequest, err)
+		writeMutationError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, record)

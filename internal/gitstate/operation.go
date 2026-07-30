@@ -58,7 +58,10 @@ func (OperationDetector) Detect(repo repository.Repository, hasConflicts bool) (
 			if len(fields) == 0 {
 				return repository.OperationState{}, fmt.Errorf("git operation state %q is empty", path)
 			}
-			state.HeadOID = fields[0]
+			// MERGE_HEAD lists one OID per line for an octopus merge. Join them so
+			// the recorded head reflects every merged parent (state tokens and
+			// display) instead of silently dropping all but the first.
+			state.HeadOID = strings.Join(fields, " ")
 			return state, nil
 		}
 	}

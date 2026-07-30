@@ -20,7 +20,8 @@ import (
 var migrationFiles embed.FS
 
 type Store struct {
-	db *sql.DB
+	db   *sql.DB
+	path string
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {
@@ -33,7 +34,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	store := &Store{db: db}
+	store := &Store{db: db, path: path}
 	if err := store.configure(ctx); err != nil {
 		db.Close()
 		return nil, err
@@ -115,8 +116,26 @@ func (s *Store) Backup(ctx context.Context, destination string) error {
 	}
 	defer os.Remove(temporaryPath)
 
-	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", temporaryPath); err != nil {
-		return fmt.Errorf("create SQLite backup: %w", err)
+	// Run the copy on a dedicated read-only connection rather than the single
+	// shared writer connection. VACUUM INTO is permitted on a read-only source
+	// and only reads a consistent WAL snapshot, so the live service keeps
+	// serving reads and writes instead of stalling for the whole backup.
+	source, err := sql.Open("sqlite", "file:"+s.path+"?mode=ro")
+	if err != nil {
+		return fmt.Errorf("open backup source: %w", err)
+	}
+	source.SetMaxOpenConns(1)
+	if _, err := source.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
+		source.Close()
+		return fmt.Errorf("configure backup source: %w", err)
+	}
+	_, backupErr := source.ExecContext(ctx, "VACUUM INTO ?", temporaryPath)
+	closeSourceErr := source.Close()
+	if backupErr != nil {
+		return fmt.Errorf("create SQLite backup: %w", backupErr)
+	}
+	if closeSourceErr != nil {
+		return fmt.Errorf("close backup source: %w", closeSourceErr)
 	}
 	backupDB, err := sql.Open("sqlite", "file:"+temporaryPath+"?mode=ro")
 	if err != nil {

@@ -3,6 +3,7 @@ package gitstate_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/carlos-sarmiento/git-view/internal/gitstate"
@@ -57,6 +58,25 @@ func TestOperationDetectorMetadataStates(t *testing.T) {
 				t.Fatalf("unexpected state: %+v", state)
 			}
 		})
+	}
+}
+
+func TestOperationDetectorOctopusMergeHead(t *testing.T) {
+	gitDir := t.TempDir()
+	first := "1111111111111111111111111111111111111111"
+	second := "2222222222222222222222222222222222222222"
+	if err := os.WriteFile(filepath.Join(gitDir, "MERGE_HEAD"), []byte(first+"\n"+second+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := (gitstate.OperationDetector{}).Detect(repository.Repository{GitDir: gitDir}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Type != repository.OperationMerge {
+		t.Fatalf("unexpected octopus merge type: %+v", state)
+	}
+	if !strings.Contains(state.HeadOID, first) || !strings.Contains(state.HeadOID, second) {
+		t.Fatalf("octopus merge heads were not all captured: %q", state.HeadOID)
 	}
 }
 

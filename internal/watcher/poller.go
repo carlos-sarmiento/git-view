@@ -68,10 +68,13 @@ func (p *Poller) WatchShared(parent context.Context, repositoryID, worktreePath,
 	}
 
 	native, nativeErr := fsnotify.NewBufferedWatcher(4096)
+	var budget *watchBudget
 	if nativeErr == nil {
-		if err := addRepositoryWatches(native, worktreePath, gitDir, commonGitDir); err != nil {
+		budget = &watchBudget{native: native, max: maxNativeWatches}
+		if err := addRepositoryWatches(budget, worktreePath, gitDir, commonGitDir); err != nil {
 			_ = native.Close()
 			native = nil
+			budget = nil
 			nativeErr = err
 		}
 	}
@@ -175,9 +178,9 @@ func (p *Poller) WatchShared(parent context.Context, repositoryID, worktreePath,
 				if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
 					continue
 				}
-				if event.Op&fsnotify.Create != 0 && shouldWatchCreatedDirectory(event.Name, worktreePath) {
+				if budget != nil && event.Op&fsnotify.Create != 0 && shouldWatchCreatedDirectory(event.Name, worktreePath) {
 					if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-						_ = addWatchTree(native, event.Name, true)
+						_ = addWatchTree(budget, event.Name, true)
 					}
 				}
 				schedule("filesystem_change")
@@ -268,8 +271,35 @@ func isManagedWorktreeDirectory(name string) bool {
 	return strings.HasPrefix(name, "cmake-build-")
 }
 
-func addRepositoryWatches(native *fsnotify.Watcher, worktreePath, gitDir, commonGitDir string) error {
-	if err := addWatchTree(native, worktreePath, true); err != nil {
+// maxNativeWatches caps the number of native filesystem watches a single
+// repository watch may register. A very large worktree would otherwise exhaust
+// the process/user inotify limit; once the cap is reached the periodic
+// fingerprint remains the correctness path for the unwatched remainder.
+const maxNativeWatches = 16384
+
+// watchBudget adds native watches while enforcing an upper bound shared across a
+// repository's initial registration and any directories created later.
+type watchBudget struct {
+	native *fsnotify.Watcher
+	max    int
+	count  int
+}
+
+// add registers path unless the budget is exhausted. It reports whether the cap
+// has been reached so tree walks can stop early without failing the whole watch.
+func (b *watchBudget) add(path string) (capped bool, err error) {
+	if b.count >= b.max {
+		return true, nil
+	}
+	if err := b.native.Add(path); err != nil {
+		return false, err
+	}
+	b.count++
+	return b.count >= b.max, nil
+}
+
+func addRepositoryWatches(budget *watchBudget, worktreePath, gitDir, commonGitDir string) error {
+	if err := addWatchTree(budget, worktreePath, true); err != nil {
 		return err
 	}
 	gitDirectories := []string{gitDir, commonGitDir}
@@ -280,12 +310,12 @@ func addRepositoryWatches(native *fsnotify.Watcher, worktreePath, gitDir, common
 			continue
 		}
 		seen[directory] = struct{}{}
-		if err := native.Add(directory); err != nil {
+		if _, err := budget.add(directory); err != nil {
 			return err
 		}
 		for _, relative := range []string{"refs", "rebase-merge", "rebase-apply"} {
 			path := filepath.Join(directory, relative)
-			if err := addWatchTree(native, path, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err := addWatchTree(budget, path, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 		}
@@ -293,7 +323,7 @@ func addRepositoryWatches(native *fsnotify.Watcher, worktreePath, gitDir, common
 	return nil
 }
 
-func addWatchTree(native *fsnotify.Watcher, root string, pruneManaged bool) error {
+func addWatchTree(budget *watchBudget, root string, pruneManaged bool) error {
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -314,7 +344,14 @@ func addWatchTree(native *fsnotify.Watcher, root string, pruneManaged bool) erro
 				}
 			}
 		}
-		return native.Add(path)
+		capped, addErr := budget.add(path)
+		if addErr != nil {
+			return addErr
+		}
+		if capped {
+			return filepath.SkipAll
+		}
+		return nil
 	})
 }
 

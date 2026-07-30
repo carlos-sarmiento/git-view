@@ -93,6 +93,20 @@ func TestDiffShowsFullContentForNewAndDeletedFiles(t *testing.T) {
 	})
 }
 
+func TestFullFileDiffStripsCarriageReturns(t *testing.T) {
+	fixture := newServiceFixture(t)
+	writeFixtureFile(t, fixture.repo.WorktreePath, "crlf.txt", "alpha\r\nbeta\r\n")
+	diff := mustDiff(t, fixture, "crlf.txt", "unstaged")
+	if len(diff.Hunks) != 1 || len(diff.Hunks[0].Lines) != 2 {
+		t.Fatalf("full file diff = %#v", diff)
+	}
+	for index, want := range []string{"alpha", "beta"} {
+		if got := diff.Hunks[0].Lines[index].Content; got != want {
+			t.Fatalf("line %d = %q, want %q (CR not stripped)", index, got, want)
+		}
+	}
+}
+
 func mustDiff(t *testing.T, fixture *serviceFixture, path, baseline string) Diff {
 	t.Helper()
 	diff, err := fixture.service.Diff(context.Background(), fixture.repo, path, baseline)

@@ -20,6 +20,24 @@ const (
 	StateCancelled State = "cancelled"
 )
 
+// ErrQueueFull is returned by Enqueue when a repository's pending-operation
+// queue is saturated. It lets callers fail fast instead of blocking a request
+// goroutine behind an overloaded worker.
+var ErrQueueFull = errors.New("operation queue is full")
+
+// queueDepth bounds the number of operations that may be pending for a single
+// common Git directory before Enqueue rejects new work.
+const queueDepth = 128
+
+// maxRetainedTerminalRecords bounds the in-memory record cache. Terminal
+// records beyond this count are evicted oldest-first; their authoritative copy
+// still lives in the persistent store, so callers fall back to it for history.
+const maxRetainedTerminalRecords = 1024
+
+// defaultSnapshotTimeout bounds a single repository-state capture so a hung Git
+// invocation cannot wedge a per-repository worker indefinitely.
+const defaultSnapshotTimeout = 30 * time.Second
+
 type Record struct {
 	ID               string              `json:"id"`
 	RepositoryID     string              `json:"repositoryId"`
@@ -33,6 +51,7 @@ type Record struct {
 	DisplayCommand   []string            `json:"displayCommand"`
 	Stdout           string              `json:"stdout"`
 	Stderr           string              `json:"stderr"`
+	OutputTruncated  bool                `json:"outputTruncated"`
 	ExitCode         *int                `json:"exitCode,omitempty"`
 	FailureCategory  string              `json:"failureCategory,omitempty"`
 	FollowUpRequired bool                `json:"followUpRequired"`
@@ -83,6 +102,7 @@ type Result struct {
 	DisplayCommand   []string
 	Stdout           string
 	Stderr           string
+	OutputTruncated  bool
 	ExitCode         int
 	FailureCategory  string
 	FollowUpRequired bool
@@ -104,14 +124,17 @@ type Event struct {
 }
 
 type Manager struct {
-	mu          sync.RWMutex
-	records     map[string]*entry
-	queues      map[string]chan string
-	subscribers map[uint64]chan Event
-	recordHook  func(Record)
-	nextID      atomic.Uint64
-	nextSubID   atomic.Uint64
-	closed      bool
+	mu            sync.RWMutex
+	records       map[string]*entry
+	terminalOrder []string
+	queues        map[string]chan string
+	subscribers   map[uint64]chan Event
+	recordHook    func(Record)
+	workers       sync.WaitGroup
+	snapshotWait  time.Duration
+	nextID        atomic.Uint64
+	nextSubID     atomic.Uint64
+	closed        bool
 }
 
 type entry struct {
@@ -124,9 +147,10 @@ type entry struct {
 
 func NewManager() *Manager {
 	return &Manager{
-		records:     make(map[string]*entry),
-		queues:      make(map[string]chan string),
-		subscribers: make(map[uint64]chan Event),
+		records:      make(map[string]*entry),
+		queues:       make(map[string]chan string),
+		subscribers:  make(map[uint64]chan Event),
+		snapshotWait: defaultSnapshotTimeout,
 	}
 }
 
@@ -167,14 +191,25 @@ func (m *Manager) Enqueue(request Request) (Record, error) {
 	m.records[id] = &entry{record: record, run: request.Run, cancellable: request.Cancellable, snapshot: request.Snapshot}
 	queue := m.queues[request.CommonGitDir]
 	if queue == nil {
-		queue = make(chan string, 128)
+		queue = make(chan string, queueDepth)
 		m.queues[request.CommonGitDir] = queue
+		m.workers.Add(1)
 		go m.worker(request.CommonGitDir, queue)
 	}
+	// Send under the manager lock so the buffered queue is fully serialized with
+	// worker draining; this keeps the idle-reclaim check race-free. Publish the
+	// queued event before releasing the lock so it always precedes the running
+	// event the worker emits once it can acquire the lock.
+	select {
+	case queue <- id:
+	default:
+		delete(m.records, id)
+		m.mu.Unlock()
+		return Record{}, ErrQueueFull
+	}
+	m.publishLocked(Event{Type: "operation.queued", Operation: cloneRecord(record)})
 	m.mu.Unlock()
 	m.record(record)
-	m.publish(Event{Type: "operation.queued", Operation: record})
-	queue <- id
 	return record, nil
 }
 
@@ -225,9 +260,12 @@ func (m *Manager) Cancel(id string) (Record, error) {
 	queuedCancellation := item.record.State == StateCancelled
 	snapshot := item.snapshot
 	record := cloneRecord(item.record)
+	if queuedCancellation {
+		m.retireTerminalLocked(id)
+	}
 	m.mu.Unlock()
 	if queuedCancellation && snapshot != nil {
-		before := captureSnapshot(snapshot)
+		before := captureSnapshot(context.Background(), m.snapshotWait, snapshot)
 		after := before
 		m.mu.Lock()
 		if current, exists := m.records[id]; exists && current.record.State == StateCancelled {
@@ -261,6 +299,10 @@ func (m *Manager) Subscribe(buffer int) (<-chan Event, func()) {
 	}
 }
 
+// Close performs a real teardown: it refuses new work, cancels running
+// operations, and waits for every worker goroutine to exit. Workers observe the
+// closed flag on their next iteration and return, so no goroutine, queue, or
+// channel is leaked.
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
@@ -270,11 +312,29 @@ func (m *Manager) Close() {
 		}
 	}
 	m.mu.Unlock()
+	m.workers.Wait()
 }
 
-func (m *Manager) worker(_ string, queue <-chan string) {
-	for id := range queue {
+func (m *Manager) worker(commonGitDir string, queue chan string) {
+	defer m.workers.Done()
+	for {
 		m.mu.Lock()
+		if m.closed {
+			delete(m.queues, commonGitDir)
+			m.mu.Unlock()
+			return
+		}
+		var id string
+		select {
+		case id = <-queue:
+		default:
+			// The queue is drained and, because sends only happen under the
+			// same lock, no new work can arrive before we release it. Reclaim
+			// the worker and its queue; a later Enqueue recreates both.
+			delete(m.queues, commonGitDir)
+			m.mu.Unlock()
+			return
+		}
 		item, ok := m.records[id]
 		if !ok || item.record.State == StateCancelled {
 			m.mu.Unlock()
@@ -287,7 +347,7 @@ func (m *Manager) worker(_ string, queue <-chan string) {
 
 		var before *RepositorySnapshot
 		if snapshot != nil {
-			value := captureSnapshot(snapshot)
+			value := captureSnapshot(ctx, m.snapshotWait, snapshot)
 			before = &value
 		}
 
@@ -313,7 +373,7 @@ func (m *Manager) worker(_ string, queue <-chan string) {
 		cancel()
 		var after *RepositorySnapshot
 		if snapshot != nil {
-			value := captureSnapshot(snapshot)
+			value := captureSnapshot(context.Background(), m.snapshotWait, snapshot)
 			after = &value
 		}
 		m.mu.Lock()
@@ -322,6 +382,7 @@ func (m *Manager) worker(_ string, queue <-chan string) {
 		item.record.DisplayCommand = append([]string(nil), result.DisplayCommand...)
 		item.record.Stdout = result.Stdout
 		item.record.Stderr = result.Stderr
+		item.record.OutputTruncated = result.OutputTruncated
 		item.record.ExitCode = &result.ExitCode
 		item.record.FailureCategory = result.FailureCategory
 		item.record.FollowUpRequired = result.FollowUpRequired
@@ -336,14 +397,47 @@ func (m *Manager) worker(_ string, queue <-chan string) {
 		}
 		item.cancel = nil
 		finished := cloneRecord(item.record)
+		m.retireTerminalLocked(id)
 		m.mu.Unlock()
 		m.record(finished)
 		m.publish(Event{Type: "operation." + string(finished.State), Operation: finished})
 	}
 }
 
-func captureSnapshot(snapshot func(context.Context) (RepositorySnapshot, error)) RepositorySnapshot {
-	value, err := snapshot(context.Background())
+// retireTerminalLocked records a terminal operation for eviction bookkeeping and
+// drops the oldest terminal records once the cache exceeds its bound. Callers
+// must hold m.mu. Non-terminal records are never evicted.
+func (m *Manager) retireTerminalLocked(id string) {
+	m.terminalOrder = append(m.terminalOrder, id)
+	for len(m.terminalOrder) > maxRetainedTerminalRecords {
+		oldest := m.terminalOrder[0]
+		m.terminalOrder = m.terminalOrder[1:]
+		if item, ok := m.records[oldest]; ok && isTerminal(item.record.State) {
+			delete(m.records, oldest)
+		}
+	}
+	// Reclaim the backing array once the live window empties.
+	if len(m.terminalOrder) == 0 && cap(m.terminalOrder) > maxRetainedTerminalRecords {
+		m.terminalOrder = nil
+	}
+}
+
+func isTerminal(state State) bool {
+	switch state {
+	case StateSucceeded, StateFailed, StateCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+func captureSnapshot(ctx context.Context, timeout time.Duration, snapshot func(context.Context) (RepositorySnapshot, error)) RepositorySnapshot {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	value, err := snapshot(ctx)
 	if value.CapturedAt.IsZero() {
 		value.CapturedAt = time.Now().UTC()
 	}
@@ -356,6 +450,13 @@ func captureSnapshot(snapshot func(context.Context) (RepositorySnapshot, error))
 func (m *Manager) publish(event Event) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	m.publishLocked(event)
+}
+
+// publishLocked fans an event out to subscribers. The caller must hold either
+// the read or write lock; sends are non-blocking so a slow subscriber cannot
+// stall a transition.
+func (m *Manager) publishLocked(event Event) {
 	for _, subscriber := range m.subscribers {
 		select {
 		case subscriber <- event:

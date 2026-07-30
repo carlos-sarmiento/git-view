@@ -213,9 +213,17 @@ func (s Service) Tree(ctx context.Context, repo repository.Repository) ([]TreeNo
 }
 
 func moreImportantTreeStatus(current, candidate string) string {
+	// Every status displayStatus can emit must appear here, or a folder whose
+	// only change is an unlisted kind (type-changed, copied, unmerged) would
+	// default to priority 0 and lose its decoration.
+	//
+	// Deletions are still absent from the tree itself: the tree is built by
+	// walking the working directory, so a deleted leaf has no node to decorate.
+	// Surfacing deletions would require overlaying status entries onto the walk.
 	priority := map[string]int{
-		"": 0, "modified": 1, "untracked": 2, "renamed": 3,
-		"added": 4, "deleted": 5, "conflicted": 6,
+		"": 0, "modified": 1, "type-changed": 1, "untracked": 2,
+		"renamed": 3, "copied": 3, "added": 4, "deleted": 5,
+		"unmerged": 6, "conflicted": 6,
 	}
 	if priority[candidate] > priority[current] {
 		return candidate
@@ -242,7 +250,10 @@ func (s Service) FileWithOptions(ctx context.Context, repo repository.Repository
 		if options.Revision != "" {
 			return FileContent{}, errors.New("revision is only valid for the revision file source")
 		}
-		return s.gitBlobFile(ctx, repo, path, ":"+path)
+		// Force stage 0 (":0:path"). A bare ":path" collides with the
+		// stage-qualified ":<n>:path" gitrevision form for files whose name
+		// begins with "0:".."3:", which would read the wrong object.
+		return s.gitBlobFile(ctx, repo, path, ":0:"+path)
 	case "revision":
 		revision := options.Revision
 		if revision == "HEAD" {
@@ -285,15 +296,23 @@ func (s Service) workingTreeFile(repo repository.Repository, path string) (FileC
 		return FileContent{}, err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	// Read at least the binary-sniff window so binary detection does not depend
+	// on a display limit that may be much smaller than the first NUL byte.
+	readLimit := limit
+	if int64(binarySniffLimit) > readLimit {
+		readLimit = int64(binarySniffLimit)
+	}
+	buffer, err := io.ReadAll(io.LimitReader(f, readLimit+1))
 	if err != nil {
 		return FileContent{}, err
 	}
-	truncated := int64(len(raw)) > limit
-	if truncated {
+	binary := detectBinary(buffer)
+	truncated := int64(len(buffer)) > limit
+	raw := buffer
+	if int64(len(raw)) > limit {
 		raw = raw[:limit]
 	}
-	return renderFileContent(path, raw, info.Size(), truncated), nil
+	return renderFileContent(path, raw, info.Size(), truncated, binary), nil
 }
 
 func (s Service) gitBlobFile(ctx context.Context, repo repository.Repository, path, object string) (FileContent, error) {
@@ -323,11 +342,12 @@ func (s Service) gitBlobFile(ctx context.Context, repo repository.Repository, pa
 		limit = 2 << 20
 	}
 	raw := result.Stdout
+	binary := detectBinary(raw)
 	truncated := result.StdoutTruncated || size > limit || int64(len(raw)) > limit
 	if int64(len(raw)) > limit {
 		raw = raw[:limit]
 	}
-	return renderFileContent(path, raw, size, truncated), nil
+	return renderFileContent(path, raw, size, truncated, binary), nil
 }
 
 func (s Service) resolveHeadCommit(ctx context.Context, repo repository.Repository) (string, error) {
@@ -345,8 +365,21 @@ func (s Service) resolveHeadCommit(ctx context.Context, repo repository.Reposito
 	return resolved, nil
 }
 
-func renderFileContent(path string, raw []byte, size int64, truncated bool) FileContent {
-	binary := bytes.IndexByte(raw, 0) >= 0
+// binarySniffLimit bounds the prefix scanned for a NUL byte, matching Git's own
+// binary-detection window. Detection reads this many bytes regardless of the
+// display limit, so a binary file is not misread as text when the display limit
+// truncates before the first NUL.
+const binarySniffLimit = 8000
+
+func detectBinary(content []byte) bool {
+	window := content
+	if len(window) > binarySniffLimit {
+		window = window[:binarySniffLimit]
+	}
+	return bytes.IndexByte(window, 0) >= 0
+}
+
+func renderFileContent(path string, raw []byte, size int64, truncated, binary bool) FileContent {
 	encoding := "utf-8"
 	content := string(raw)
 	if binary {
@@ -466,6 +499,11 @@ func fullFileDiff(path, baseline string, file FileContent, kind string) Diff {
 	if len(lines) == 0 {
 		return diff
 	}
+	// Drop the CR of a CRLF ending so rendered lines do not carry a trailing
+	// control character; the split above only consumed the LF.
+	for index := range lines {
+		lines[index] = strings.TrimSuffix(lines[index], "\r")
+	}
 	hunk := Hunk{ID: "hunk-1", Lines: make([]DiffLine, 0, len(lines))}
 	if kind == "addition" {
 		hunk.Header = fmt.Sprintf("@@ -0,0 +1,%d @@", len(lines))
@@ -490,21 +528,6 @@ func expandedLimit(limit, hardMaximum int) int {
 		return hardMaximum
 	}
 	return limit * 4
-}
-
-func (s Service) Commits(ctx context.Context, repo repository.Repository, limit int) ([]Commit, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 100
-	}
-	format := "%H%x00%h%x00%s%x00%b%x00%an%x00%aI%x00%P%x00%D%x00%x1e"
-	result, err := s.Runner.Run(ctx, gitexec.Request{
-		Category: gitexec.Category("history"), Repository: repo.ID, Dir: repo.WorktreePath,
-		Args: []string{"log", "--date=iso-strict", "--pretty=format:" + format, "-n", strconv.Itoa(limit)},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return parseCommits(result.Stdout), nil
 }
 
 func (s Service) Branches(ctx context.Context, repo repository.Repository) ([]Branch, error) {
