@@ -30,7 +30,7 @@ test:
 	$(GO) test ./...
 	cd web && $(BUN) run test
 
-check: version-check lint test build
+check: lint test build
 
 build: version-check
 	cd web && $(BUN) run build

@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
 
+# Keep this Bun version in sync with .bun-version (used by the CI workflows).
 FROM oven/bun:1.2.23-debian AS web-build
 WORKDIR /src/web
 
@@ -54,6 +55,13 @@ RUN chmod 0644 /usr/share/gitviewer/config.example.yaml
 
 USER 10001:10001
 EXPOSE 8080
+
+# Probe the in-container health endpoint. This assumes the default loopback
+# listener on port 8080 (see config.docker.example.yaml); adjust if a different
+# listen_address is configured. busybox is already installed in the runtime.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD busybox wget -qO- http://127.0.0.1:8080/api/v1/health 2>/dev/null \
+    | busybox grep -Fq '"status":"healthy"'
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/gitviewer"]
 CMD ["--config", "/config/conf.yaml"]

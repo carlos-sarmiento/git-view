@@ -53,11 +53,10 @@ behavior. It never stores provider credentials.
 The Homebrew formula supports Linux x86_64 and installs the fully built public
 release executable with the React frontend embedded.
 
-Add and trust the project tap, then install GitViewer:
+Add the project tap, then install GitViewer:
 
 ```bash
 brew tap example/tap https://git.example.invalid/example/homebrew-tap.git
-brew trust example/tap
 brew install gitviewer
 ```
 
