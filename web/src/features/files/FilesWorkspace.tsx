@@ -14,7 +14,13 @@ import { useFileContent, useRepositoryStatus, useRepositoryTree } from "../../ap
 import type { TreeNode } from "../../api/types";
 import { useSyncedPanelLayout } from "../../app/panelLayouts";
 import { useUIStore } from "../../app/store";
-import { ActionError, EmptyState, IconButton, Skeleton } from "../../design-system/primitives";
+import {
+  ActionError,
+  ContentLoadingState,
+  EmptyState,
+  IconButton,
+  Skeleton,
+} from "../../design-system/primitives";
 import { FileTree } from "./FileTree";
 import { SourceViewer } from "./SourceViewer";
 import { diffBaselineForFile } from "./diffContext";
@@ -75,6 +81,7 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
     isLoading: fileLoading,
     error: fileError,
   } = useFileContent(repositoryId, selectedPath);
+  const activeFile = file?.path === selectedPath ? file : undefined;
   const breadcrumbs = selectedPath?.split("/") ?? [];
   const selectedChange = status?.files.find((item) => item.path === selectedPath);
 
@@ -171,9 +178,9 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
                       <span key={`${part}-${index}`}>{part}</span>
                     ))}
                   </nav>
-                  {file && (
+                  {activeFile && (
                     <small>
-                      {file.language} · {formatFileSize(file.size)}
+                      {activeFile.language} · {formatFileSize(activeFile.size)}
                     </small>
                   )}
                 </div>
@@ -199,19 +206,19 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
                 </div>
               </header>
               <ActionError error={fileError} title="File content could not be loaded" />
-              {fileLoading && (
-                <div className="source-loading" aria-label="Loading file content">
-                  <Skeleton />
-                  <Skeleton />
-                  <Skeleton />
-                </div>
+              {(fileLoading || (!activeFile && !fileError)) && (
+                <ContentLoadingState
+                  className="source-loading-state"
+                  label="Loading file content"
+                  detail={selectedPath}
+                />
               )}
-              {file?.truncated && (
+              {activeFile?.truncated && (
                 <div className="limit-banner">Showing a bounded preview of this large file.</div>
               )}
-              {file && (
+              {activeFile && !fileLoading && (
                 <div className="source-editor">
-                  <SourceViewer file={file} theme={theme} />
+                  <SourceViewer file={activeFile} theme={theme} />
                 </div>
               )}
               {!fileLoading && fileError && (

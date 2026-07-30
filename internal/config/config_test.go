@@ -179,7 +179,7 @@ func validYAML(state, root string) string {
 		"    path: " + root + "\n" +
 		"exclusions: []\n" +
 		"full_scan_interval: 15m\n" +
-		"dashboard_status_refresh_interval: 30s\n" +
+		"dashboard_status_refresh_interval: 1m\n" +
 		"active_repository_refresh_debounce: 250ms\n" +
 		"git_operation_timeout: 5m\n" +
 		"maximum_diff_bytes: 4194304\n" +

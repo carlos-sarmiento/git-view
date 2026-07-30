@@ -19,7 +19,13 @@ import { useState } from "react";
 import type { FileChange } from "../../api/types";
 import { fileStatusCode, fileStatusLabel } from "../../app/format";
 import { useUIStore } from "../../app/store";
-import { ActionError, IconButton, SegmentedControl, cx } from "../../design-system/primitives";
+import {
+  ActionError,
+  BlockingLoadingState,
+  IconButton,
+  SegmentedControl,
+  cx,
+} from "../../design-system/primitives";
 
 type ChangeScope = "files" | "folders" | "all";
 
@@ -335,11 +341,13 @@ function ChangeGroup({
 
 export function ChangeList({
   files,
+  loading = false,
   onAction,
   error,
   pendingAction,
 }: {
   files: FileChange[];
+  loading?: boolean;
   onAction: (kind: string, path?: string, scope?: ChangeScope) => void;
   error?: Error | null;
   pendingAction?: string | null;
@@ -348,6 +356,18 @@ export function ChangeList({
   const staged = files.filter((file) => file.staged);
   const unstaged = files.filter((file) => file.unstaged);
   const conflicts = unstaged.filter((file) => file.status === "conflicted");
+
+  if (loading) {
+    return (
+      <section
+        className="change-list change-list--loading"
+        aria-label="Changed files"
+        aria-busy="true"
+      >
+        <BlockingLoadingState label="Loading pending changes" />
+      </section>
+    );
+  }
 
   return (
     <section className="change-list" aria-label="Changed files">

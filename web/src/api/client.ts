@@ -149,6 +149,8 @@ interface RawRepository {
   canonicalWorktreePath?: string;
   canonicalGitDirectory?: string;
   canonicalCommonGitDirectory?: string;
+  worktree?: RepositorySummary["worktree"];
+  submodule?: RepositorySummary["submodule"];
 }
 
 interface RawFileChange {
@@ -274,6 +276,8 @@ interface RawLiveOperation {
   stateAfter?: OperationStateSnapshot;
 }
 
+export type OperationPayload = RawOperation | RawLiveOperation | GitOperation;
+
 interface RawScan {
   id: string;
   state?: "queued" | "running" | "succeeded" | "failed" | "cancelled";
@@ -359,6 +363,8 @@ function normalizeRepository(raw: RawRepository | RepositorySummary): Repository
           completedAt: raw.latestOperation.completedAt ?? raw.latestOperation.createdAt,
         }
       : undefined,
+    worktree: raw.worktree,
+    submodule: raw.submodule,
   };
 }
 
@@ -590,7 +596,7 @@ function normalizeBranch(raw: RawBranch | Branch): Branch {
   };
 }
 
-function normalizeOperation(raw: RawOperation | RawLiveOperation | GitOperation): GitOperation {
+export function normalizeOperation(raw: OperationPayload): GitOperation {
   if ("status" in raw) return raw;
   if ("repositoryId" in raw) {
     const started = raw.startedAt ? new Date(raw.startedAt).getTime() : null;
@@ -889,14 +895,14 @@ export const api = {
       },
       (): BranchList => ({ items: mockBranches, remotes: ["origin"] }),
     ),
-  operations: () =>
+  operations: (signal?: AbortSignal) =>
     withFallback(
       async () =>
         unwrapList(
           await request<
             | Array<RawOperation | RawLiveOperation | GitOperation>
             | { items: Array<RawOperation | RawLiveOperation | GitOperation> }
-          >("/api/v1/operations?limit=30"),
+          >("/api/v1/operations?limit=30", { signal }),
         ).map(normalizeOperation),
       () => mockOperations,
     ),

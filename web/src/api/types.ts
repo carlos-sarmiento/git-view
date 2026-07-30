@@ -44,6 +44,14 @@ export interface RepositorySummary {
     state: "succeeded" | "failed";
     completedAt: string;
   };
+  worktree?: {
+    isLinked: boolean;
+    mainRepositoryId?: string;
+  };
+  submodule?: {
+    isSubmodule: boolean;
+    parentRepositoryId?: string;
+  };
 }
 
 export interface RepositoryDetail extends RepositorySummary {

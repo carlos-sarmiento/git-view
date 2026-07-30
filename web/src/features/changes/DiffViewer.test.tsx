@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
@@ -87,6 +87,58 @@ describe("DiffViewer", () => {
     expect(combined).toHaveTextContent("P2");
     expect(combined).toHaveTextContent("<<<<<<< HEAD");
     expect(screen.queryByText("No textual changes")).not.toBeInTheDocument();
+  });
+
+  it("hides the previous diff and announces loading when the selected file changes", async () => {
+    let resolveNextDiff: ((diff: FileDiff) => void) | undefined;
+    vi.spyOn(api, "diff").mockImplementation((_id, path, baseline) => {
+      if (path === "web/src/app/App.tsx") {
+        return Promise.resolve({
+          path,
+          baseline,
+          binary: false,
+          truncated: false,
+          hunks: [
+            {
+              id: "first",
+              header: "@@ -1 +1 @@",
+              lines: [{ kind: "context", content: "previous file content" }],
+            },
+          ],
+        });
+      }
+      return new Promise<FileDiff>((resolve) => {
+        resolveNextDiff = resolve;
+      });
+    });
+    renderWithClient(<DiffViewer repositoryId="gitviewer" />);
+
+    expect((await screen.findAllByText("previous file content")).length).toBeGreaterThan(0);
+
+    act(() => useUIStore.getState().selectPath("README.md"));
+
+    const loading = screen.getByRole("status", { name: "Loading file diff" });
+    expect(loading).toHaveTextContent("README.md");
+    expect(screen.queryAllByText("previous file content")).toHaveLength(0);
+
+    await act(async () => {
+      resolveNextDiff?.({
+        path: "README.md",
+        baseline: "unstaged",
+        binary: false,
+        truncated: false,
+        hunks: [
+          {
+            id: "second",
+            header: "@@ -1 +1 @@",
+            lines: [{ kind: "context", content: "next file content" }],
+          },
+        ],
+      });
+    });
+
+    expect((await screen.findAllByText("next file content")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("status", { name: "Loading file diff" })).not.toBeInTheDocument();
   });
 
   it.each([

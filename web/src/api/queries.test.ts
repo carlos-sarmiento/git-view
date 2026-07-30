@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mockRepositories } from "./mock";
-import { dashboardRefreshInterval, repositoryResourceQueryKeys } from "./queries";
+import { dashboardRefreshInterval, repositoryResourceQueryKeys, upsertOperation } from "./queries";
+import type { GitOperation } from "./types";
 
 describe("repository realtime invalidation", () => {
   it("covers every repository-scoped read model affected by Git events", () => {
@@ -17,11 +18,28 @@ describe("repository realtime invalidation", () => {
       ["operation-state", "repo-1"],
     ]);
   });
+
+  it("does not let a queued acknowledgement overwrite a terminal operation", () => {
+    const terminal: GitOperation = {
+      id: "operation-1",
+      repositoryId: "repo-1",
+      repositoryName: "repo-1",
+      kind: "push",
+      label: "git push",
+      status: "failed",
+      createdAt: "2026-07-29T00:00:00Z",
+      completedAt: "2026-07-29T00:00:01Z",
+    };
+
+    expect(
+      upsertOperation([terminal], { ...terminal, status: "queued", completedAt: undefined }),
+    ).toEqual([terminal]);
+  });
 });
 
 describe("dashboard repository polling", () => {
-  it("uses the configured base interval while repositories need attention", () => {
-    expect(dashboardRefreshInterval(mockRepositories, 15_000)).toBe(15_000);
+  it("never polls repository status more often than once per minute", () => {
+    expect(dashboardRefreshInterval(mockRepositories, 15_000)).toBe(60_000);
   });
 
   it("backs off as one bounded list request when every repository is long-clean", () => {
@@ -35,6 +53,6 @@ describe("dashboard repository polling", () => {
       counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0 },
       lastActivity: "2026-07-25T10:00:00Z",
     }));
-    expect(dashboardRefreshInterval(clean, 15_000, now)).toBe(60_000);
+    expect(dashboardRefreshInterval(clean, 15_000, now)).toBe(240_000);
   });
 });

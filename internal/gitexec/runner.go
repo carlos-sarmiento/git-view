@@ -112,7 +112,14 @@ func (r *Runner) Run(ctx context.Context, request Request) (Result, error) {
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, r.Executable, request.Args...)
 	cmd.Dir = request.Dir
-	cmd.Env = commandEnvironment(request.Env)
+	extraEnv := request.Env
+	if request.Category == CategoryStatus {
+		// Status is used by background refreshes and discard previews. Prevent
+		// Git from refreshing the index stat cache so these read-only checks do
+		// not contend with user mutations or trigger filesystem watchers.
+		extraEnv = append(append([]string(nil), extraEnv...), "GIT_OPTIONAL_LOCKS=0")
+	}
+	cmd.Env = commandEnvironment(extraEnv)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {

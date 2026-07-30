@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useUIStore } from "../../app/store";
@@ -7,7 +7,12 @@ import { Dashboard } from "./Dashboard";
 
 describe("Dashboard triage controls", () => {
   beforeEach(() => {
-    useUIStore.setState({ repositoryQuery: "", attentionFilter: "all", repositoryView: "list" });
+    useUIStore.setState({
+      repositoryQuery: "",
+      attentionFilter: "all",
+      repositoryView: "list",
+      worktreesVisible: true,
+    });
   });
 
   it("exposes every P0 status filter and remote-aware search", async () => {
@@ -30,7 +35,7 @@ describe("Dashboard triage controls", () => {
       expect(screen.getByRole("button", { name: new RegExp(`^${filter}`) })).toBeInTheDocument();
     }
 
-    await user.type(search, "origin/feature/frontend-shell");
+    fireEvent.change(search, { target: { value: "origin/feature/frontend-shell" } });
     expect(screen.getByText("GitViewer")).toBeInTheDocument();
     expect(screen.queryByText("Site")).not.toBeInTheDocument();
 
@@ -38,5 +43,21 @@ describe("Dashboard triage controls", () => {
     await user.click(screen.getByRole("button", { name: /^Conflicted/ }));
     expect(screen.getByText("orchard")).toBeInTheDocument();
     expect(screen.queryByText("GitViewer")).not.toBeInTheDocument();
+  });
+
+  it("nests linked worktrees beneath their main repository and can hide them", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<Dashboard />);
+
+    const worktree = await screen.findByRole("button", { name: /console-performance/i });
+    const main = screen
+      .getByText("orchard", { selector: ".repository-identity strong" })
+      .closest("button")!;
+    expect(worktree).toHaveClass("repository-row--nested-worktree");
+    expect(main.compareDocumentPosition(worktree) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Hide linked worktrees" }));
+    expect(screen.queryByRole("button", { name: /console-performance/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show linked worktrees" })).toBeInTheDocument();
   });
 });

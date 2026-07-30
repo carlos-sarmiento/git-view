@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,70 @@ import (
 	"github.com/carlos-sarmiento/git-view/internal/store"
 	"github.com/carlos-sarmiento/git-view/internal/watcher"
 )
+
+func TestRepositoryStatusCacheLimitsAutomaticReadsToOncePerMinute(t *testing.T) {
+	var calls atomic.Int32
+	readerStarted := make(chan struct{}, 1)
+	releaseReader := make(chan struct{})
+	server := &Server{
+		statusReader: func(context.Context, repository.Repository) (gitservice.Status, error) {
+			calls.Add(1)
+			select {
+			case readerStarted <- struct{}{}:
+			default:
+			}
+			<-releaseReader
+			return gitservice.Status{RepositoryID: "repo"}, nil
+		},
+	}
+	repo := repository.Repository{ID: "repo", WorktreePath: "/repos/repo"}
+
+	const readers = 8
+	start := make(chan struct{})
+	errors := make(chan error, readers)
+	var wait sync.WaitGroup
+	wait.Add(readers)
+	for range readers {
+		go func() {
+			defer wait.Done()
+			<-start
+			_, err := server.cachedRepositoryStatus(context.Background(), repo)
+			errors <- err
+		}()
+	}
+	close(start)
+	select {
+	case <-readerStarted:
+	case <-time.After(time.Second):
+		t.Fatal("status reader did not start")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("concurrent status reads = %d, want 1", calls.Load())
+	}
+	close(releaseReader)
+	wait.Wait()
+	close(errors)
+	for err := range errors {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := server.cachedRepositoryStatus(context.Background(), repo); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("cached status reads = %d, want 1", calls.Load())
+	}
+
+	server.invalidateRepositoryStatus(repo.ID)
+	if _, err := server.cachedRepositoryStatus(context.Background(), repo); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("status reads after invalidation = %d, want 2", calls.Load())
+	}
+}
 
 func TestHealthAndPublicConfig(t *testing.T) {
 	state := t.TempDir()
@@ -127,6 +192,111 @@ func TestParallelRepositorySummariesBoundsConcurrencyAndPreservesOrder(t *testin
 	}
 }
 
+func TestRepositoryWorktreeRelationshipsResolveIndexedMainRepository(t *testing.T) {
+	repositories := []repository.RepositorySummary{
+		{Repository: repository.Repository{
+			ID: "main", GitDir: "/repos/main/.git", CommonGitDir: "/repos/main/.git",
+		}},
+		{Repository: repository.Repository{
+			ID: "linked", GitDir: "/repos/main/.git/worktrees/feature", CommonGitDir: "/repos/main/.git",
+		}},
+		{Repository: repository.Repository{
+			ID: "orphan", GitDir: "/outside/main.git/worktrees/orphan", CommonGitDir: "/outside/main.git",
+		}},
+	}
+
+	relationships := repositoryWorktreeRelationships(repositories)
+	if relationships["main"].IsLinked || relationships["main"].MainRepositoryID != "" {
+		t.Fatalf("main relationship = %+v", relationships["main"])
+	}
+	if !relationships["linked"].IsLinked || relationships["linked"].MainRepositoryID != "main" {
+		t.Fatalf("linked relationship = %+v", relationships["linked"])
+	}
+	if !relationships["orphan"].IsLinked || relationships["orphan"].MainRepositoryID != "" {
+		t.Fatalf("orphan relationship = %+v", relationships["orphan"])
+	}
+}
+
+func TestRepositorySubmoduleRelationshipsResolveNearestIndexedParent(t *testing.T) {
+	repositories := []repository.RepositorySummary{
+		{Repository: repository.Repository{
+			ID: "superproject", GitDir: "/repos/super/.git", CommonGitDir: "/repos/super/.git",
+		}},
+		{Repository: repository.Repository{
+			ID: "submodule", GitDir: "/repos/super/.git/modules/components/sub", CommonGitDir: "/repos/super/.git/modules/components/sub",
+		}},
+		{Repository: repository.Repository{
+			ID: "nested", GitDir: "/repos/super/.git/modules/components/sub/modules/vendor/nested", CommonGitDir: "/repos/super/.git/modules/components/sub/modules/vendor/nested",
+		}},
+		{Repository: repository.Repository{
+			ID: "linked-submodule-worktree", GitDir: "/repos/super/.git/modules/components/sub/worktrees/feature", CommonGitDir: "/repos/super/.git/modules/components/sub",
+		}},
+		{Repository: repository.Repository{
+			ID: "standalone", GitDir: "/repos/standalone/.git", CommonGitDir: "/repos/standalone/.git",
+		}},
+	}
+
+	relationships := repositorySubmoduleRelationships(repositories)
+	if relationship := relationships["submodule"]; !relationship.IsSubmodule || relationship.ParentRepositoryID != "superproject" {
+		t.Fatalf("submodule relationship = %+v", relationship)
+	}
+	if relationship := relationships["nested"]; !relationship.IsSubmodule || relationship.ParentRepositoryID != "submodule" {
+		t.Fatalf("nested submodule relationship = %+v", relationship)
+	}
+	if relationship := relationships["linked-submodule-worktree"]; relationship.IsSubmodule || relationship.ParentRepositoryID != "" {
+		t.Fatalf("linked submodule worktree relationship = %+v", relationship)
+	}
+	if relationship := relationships["standalone"]; relationship.IsSubmodule || relationship.ParentRepositoryID != "" {
+		t.Fatalf("standalone relationship = %+v", relationship)
+	}
+}
+
+func TestGetRepositoryIncludesResolvedWorktreeRelationship(t *testing.T) {
+	ctx := context.Background()
+	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "gitviewer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	now := time.Now().UTC()
+	repositories := []repository.Repository{
+		{
+			ID: "main", WorktreePath: "/repos/main", GitDir: "/repos/main/.git",
+			CommonGitDir: "/repos/main/.git", RootID: "root", DisplayName: "main",
+			DiscoveredAt: now, LastSeenAt: now,
+		},
+		{
+			ID: "linked", WorktreePath: "/repos/feature", GitDir: "/repos/main/.git/worktrees/feature",
+			CommonGitDir: "/repos/main/.git", RootID: "root", DisplayName: "feature",
+			DiscoveredAt: now, LastSeenAt: now,
+		},
+	}
+	if _, err := database.ReconcileRepositories(ctx, nil, repositories); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{
+		Config: config.Config{RepositoryRoots: []config.Root{{ID: "root", Name: "Root", Path: "/repos"}}},
+		Store:  database,
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/repositories/linked", nil)
+	request.SetPathValue("repoId", "linked")
+	response := httptest.NewRecorder()
+	server.getRepository(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Worktree repositoryWorktreeRelationship `json:"worktree"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.Worktree.IsLinked || payload.Worktree.MainRepositoryID != "main" {
+		t.Fatalf("worktree relationship = %+v", payload.Worktree)
+	}
+}
+
 func TestNewRestoresPersistedScanAndMarksInterruptedRunFailed(t *testing.T) {
 	ctx := context.Background()
 	state := t.TempDir()
@@ -189,6 +359,12 @@ func TestRepositoryInvalidationFansOutAcrossLinkedWorktrees(t *testing.T) {
 	}
 	if !seen["main"] || !seen["linked"] {
 		t.Fatalf("invalidation repository IDs = %#v", seen)
+	}
+	server.publishRepositoryInvalidation(repositories[1], watcher.Invalidation{RepositoryID: "linked", Reason: "filesystem_change", At: now.Add(time.Millisecond)})
+	select {
+	case duplicate := <-events:
+		t.Fatalf("shared Git directory invalidation was not coalesced: %+v", duplicate)
+	case <-time.After(150 * time.Millisecond):
 	}
 }
 

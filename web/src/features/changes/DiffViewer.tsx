@@ -13,10 +13,11 @@ import { useDiff, useRepositoryStatus } from "../../api/queries";
 import type { FileDiff } from "../../api/types";
 import { useUIStore } from "../../app/store";
 import {
+  ButtonSpinner,
+  ContentLoadingState,
   EmptyState,
   IconButton,
   SegmentedControl,
-  Skeleton,
   cx,
 } from "../../design-system/primitives";
 import {
@@ -189,11 +190,13 @@ export function DiffViewer({ repositoryId }: { repositoryId: string }) {
   const [expanded, setExpanded] = useState(false);
   const hunkRefs = useRef<Array<HTMLElement | null>>([]);
   const {
-    data: diff,
+    data: queriedDiff,
     isLoading,
     isFetching,
+    error,
   } = useDiff(repositoryId, selectedPath, selectedBaseline, expanded);
   const { data: status } = useRepositoryStatus(repositoryId);
+  const diff = queriedDiff?.path === selectedPath ? queriedDiff : undefined;
   const selectedChange = status?.files.find((file) => file.path === selectedPath);
   const combined = diff ? hasCombinedDiff(diff) : false;
 
@@ -217,14 +220,21 @@ export function DiffViewer({ repositoryId }: { repositoryId: string }) {
         detail="Staged files compare HEAD to the index. Unstaged files compare the index to your working tree."
       />
     );
-  if (isLoading || !diff)
+  if ((isLoading || isFetching) && !diff)
     return (
-      <div className="diff-skeleton">
-        <Skeleton />
-        <Skeleton />
-        <Skeleton />
-        <Skeleton />
-      </div>
+      <ContentLoadingState
+        className="diff-loading-state"
+        label="Loading file diff"
+        detail={selectedPath}
+      />
+    );
+  if (error || !diff)
+    return (
+      <EmptyState
+        icon={FileDiffIcon}
+        title="Diff could not be loaded"
+        detail="Choose another changed file or retry after refreshing repository state."
+      />
     );
   if (diff.binary)
     return (
@@ -291,9 +301,15 @@ export function DiffViewer({ repositoryId }: { repositoryId: string }) {
                 : "This large diff is showing the initial bounded review. Load a larger server-bounded response when needed."}
           </span>
           <div className="limit-banner__actions">
-            {!expanded && (
-              <button type="button" onClick={() => setExpanded(true)}>
-                Load more
+            {(!expanded || (expanded && isFetching)) && (
+              <button
+                type="button"
+                aria-busy={(expanded && isFetching) || undefined}
+                disabled={expanded && isFetching}
+                onClick={() => setExpanded(true)}
+              >
+                {expanded && isFetching && <ButtonSpinner size={12} />}
+                {expanded && isFetching ? "Loading more…" : "Load more"}
               </button>
             )}
             <button

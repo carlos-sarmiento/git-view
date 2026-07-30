@@ -1,21 +1,33 @@
-import { AlertTriangle, Archive, CircleDot, GitBranch, Pin, Search } from "lucide-react";
+import {
+  AlertTriangle,
+  Archive,
+  Boxes,
+  CircleDot,
+  GitBranch,
+  GitFork,
+  Pin,
+  Search,
+} from "lucide-react";
 import { useMemo } from "react";
+import type { CSSProperties } from "react";
 import { useRepositories } from "../../api/queries";
-import type { RepositorySummary } from "../../api/types";
 import { repositoryDisplayName } from "../../app/format";
 import { useUIStore } from "../../app/store";
 import { DialogFrame, cx } from "../../design-system/primitives";
 import { RepositoryRailFilters } from "./RepositoryRail";
-import { filterRepositories } from "./repositoryFilters";
+import { filterRepositories, organizeRepositories } from "./repositoryFilters";
+import type { RepositoryHierarchyEntry } from "./repositoryFilters";
+import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
 
-function groupRepositories(repositories: RepositorySummary[]) {
-  const pinned = repositories.filter((repository) => repository.pinned);
+function groupRepositories(repositories: RepositoryHierarchyEntry[]) {
+  const pinned = repositories.filter(({ root }) => root.pinned);
   const groups = Object.entries(
     repositories
-      .filter((repository) => !repository.pinned)
-      .reduce<Record<string, RepositorySummary[]>>((acc, repository) => {
-        const group = repository.group ?? repository.rootName;
-        (acc[group] ??= []).push(repository);
+      .filter(({ root }) => !root.pinned)
+      .reduce<Record<string, RepositoryHierarchyEntry[]>>((acc, entry) => {
+        const sectionRepository = entry.root;
+        const group = sectionRepository.group ?? sectionRepository.rootName;
+        (acc[group] ??= []).push(entry);
         return acc;
       }, {}),
   );
@@ -37,31 +49,50 @@ export function RepositorySwitcherDialog({
     setRepositoryQuery,
     attentionFilter,
     setAttentionFilter,
+    worktreesVisible,
+    setWorktreesVisible,
     selectRepository,
   } = useUIStore();
   const filtered = useMemo(
     () => filterRepositories(repositories, repositoryQuery, attentionFilter),
     [repositories, repositoryQuery, attentionFilter],
   );
-  const { pinned, groups } = useMemo(() => groupRepositories(filtered), [filtered]);
+  const organized = useMemo(
+    () => organizeRepositories(filtered, worktreesVisible),
+    [filtered, worktreesVisible],
+  );
+  const { pinned, groups } = useMemo(() => groupRepositories(organized), [organized]);
+  const worktreeCount = repositories.filter((repository) => repository.worktree?.isLinked).length;
 
   const chooseRepository = (repositoryId: string) => {
     if (repositoryId !== currentRepositoryId) selectRepository(repositoryId);
     onClose();
   };
 
-  const renderRepository = (repository: RepositorySummary) => (
+  const renderRepository = ({ repository, parent, depth }: RepositoryHierarchyEntry) => (
     <button
       key={repository.id}
       type="button"
-      className={cx("rail-repository", currentRepositoryId === repository.id && "is-selected")}
+      className={cx(
+        "rail-repository",
+        repository.worktree?.isLinked && "rail-repository--worktree",
+        parent && "rail-repository--nested-worktree",
+        currentRepositoryId === repository.id && "is-selected",
+      )}
+      style={{ "--repository-depth": depth } as CSSProperties}
       aria-current={currentRepositoryId === repository.id ? "page" : undefined}
       onClick={() => chooseRepository(repository.id)}
     >
       <span className={cx("rail-repository__edge", `is-${repository.health}`)} />
       <span className="rail-repository__main">
-        <span className="rail-repository__name">
+        <span className="rail-repository__name" title={repositoryDisplayName(repository)}>
           {repository.pinned && <Pin size={11} aria-label="Pinned" />}
+          {repository.worktree?.isLinked && (
+            <GitFork className="worktree-icon" size={11} aria-label="Linked worktree" />
+          )}
+          {repository.submodule?.isSubmodule && (
+            <Boxes className="worktree-icon" size={11} aria-label="Git submodule" />
+          )}
           {repositoryDisplayName(repository)}
         </span>
         <code
@@ -102,7 +133,7 @@ export function RepositorySwitcherDialog({
       footer={
         <>
           <span className="repository-switcher-summary">
-            {filtered.length} of {repositories.length} repositories
+            {organized.length} of {repositories.length} repositories
           </span>
           <button type="button" onClick={onClose}>
             Close
@@ -125,12 +156,19 @@ export function RepositorySwitcherDialog({
 
       <RepositoryRailFilters value={attentionFilter} onChange={setAttentionFilter} />
 
+      <WorktreeVisibilityToggle
+        className="repository-switcher-worktree-toggle"
+        count={worktreeCount}
+        visible={worktreesVisible}
+        onChange={setWorktreesVisible}
+      />
+
       <div className="rail-list repository-switcher-list">
         {isLoading &&
           Array.from({ length: 6 }, (_, index) => (
             <span className="rail-repository-skeleton" key={index} />
           ))}
-        {!isLoading && filtered.length === 0 && (
+        {!isLoading && organized.length === 0 && (
           <div className="rail-empty">No repositories match this view.</div>
         )}
         {pinned.length > 0 && (

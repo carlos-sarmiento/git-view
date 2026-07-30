@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import type { CSSProperties } from "react";
 import { useRepositories, useScans } from "../../api/queries";
 import type { RepositorySummary } from "../../api/types";
 import { relativeTime, repositoryDisplayName } from "../../app/format";
@@ -28,10 +29,12 @@ import {
 import {
   filterRepositories,
   matchesRepositoryFilter,
+  organizeRepositories,
   repositoryFilterOptions,
   visibleRepositoryWindow,
 } from "./repositoryFilters";
 import { DiscoveryDialog } from "./DiscoveryDialog";
+import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
 
 const repositoryWindowSize = 200;
 
@@ -96,6 +99,8 @@ export function Dashboard() {
     setAttentionFilter,
     repositoryView,
     setRepositoryView,
+    worktreesVisible,
+    setWorktreesVisible,
     selectRepository,
   } = useUIStore();
   const filtered = useMemo(
@@ -104,11 +109,19 @@ export function Dashboard() {
   );
   const [visibleLimit, setVisibleLimit] = useState(repositoryWindowSize);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
-  useEffect(() => setVisibleLimit(repositoryWindowSize), [repositoryQuery, attentionFilter]);
-  const visibleRepositories = useMemo(
-    () => visibleRepositoryWindow(filtered, visibleLimit),
-    [filtered, visibleLimit],
+  useEffect(
+    () => setVisibleLimit(repositoryWindowSize),
+    [repositoryQuery, attentionFilter, worktreesVisible],
   );
+  const organized = useMemo(
+    () => organizeRepositories(filtered, worktreesVisible),
+    [filtered, worktreesVisible],
+  );
+  const visibleRepositories = useMemo(
+    () => visibleRepositoryWindow(organized, visibleLimit),
+    [organized, visibleLimit],
+  );
+  const worktreeCount = repositories.filter((repository) => repository.worktree?.isLinked).length;
   const attentionCount = repositories.filter(
     (repository) => repository.health === "attention" || repository.operationState,
   ).length;
@@ -216,9 +229,16 @@ export function Dashboard() {
             );
           })}
         </div>
-        <span className="dashboard-result-count" aria-live="polite">
-          {filtered.length.toLocaleString()} shown
-        </span>
+        <div className="dashboard-result-tools">
+          <WorktreeVisibilityToggle
+            count={worktreeCount}
+            visible={worktreesVisible}
+            onChange={setWorktreesVisible}
+          />
+          <span className="dashboard-result-count" aria-live="polite">
+            {organized.length.toLocaleString()} shown
+          </span>
+        </div>
       </section>
 
       <section className="repository-board" aria-label="Repositories">
@@ -241,10 +261,15 @@ export function Dashboard() {
               </div>
             ))}
           {!isLoading &&
-            visibleRepositories.map((repository) => (
+            visibleRepositories.map(({ repository, parent, depth }) => (
               <button
                 type="button"
-                className="repository-row"
+                className={cx(
+                  "repository-row",
+                  repository.worktree?.isLinked && "repository-row--worktree",
+                  parent && "repository-row--nested-worktree",
+                )}
+                style={{ "--repository-depth": depth } as CSSProperties}
                 key={repository.id}
                 onClick={() => selectRepository(repository.id)}
               >
@@ -257,8 +282,18 @@ export function Dashboard() {
                     )}
                   </span>
                   <span>
-                    <strong>{repositoryDisplayName(repository)}</strong>
-                    <small>{repository.path}</small>
+                    <strong title={repositoryDisplayName(repository)}>
+                      {repositoryDisplayName(repository)}
+                    </strong>
+                    <small title={repository.path}>
+                      {repository.worktree?.isLinked && (
+                        <span className="repository-worktree-label">Worktree</span>
+                      )}
+                      {repository.submodule?.isSubmodule && (
+                        <span className="repository-worktree-label">Submodule</span>
+                      )}
+                      {repository.path}
+                    </small>
                   </span>
                 </span>
                 <span>
@@ -287,21 +322,21 @@ export function Dashboard() {
                 <span className="repository-row__arrow">→</span>
               </button>
             ))}
-          {!isLoading && visibleRepositories.length < filtered.length && (
+          {!isLoading && visibleRepositories.length < organized.length && (
             <div className="repository-window-footer">
               <span>
                 Showing {visibleRepositories.length.toLocaleString()} of{" "}
-                {filtered.length.toLocaleString()} repositories
+                {organized.length.toLocaleString()} repositories
               </span>
               <button
                 type="button"
                 onClick={() => setVisibleLimit((limit) => limit + repositoryWindowSize)}
               >
-                Show {Math.min(repositoryWindowSize, filtered.length - visibleLimit)} more
+                Show {Math.min(repositoryWindowSize, organized.length - visibleLimit)} more
               </button>
             </div>
           )}
-          {!isLoading && filtered.length === 0 && (
+          {!isLoading && organized.length === 0 && (
             <EmptyState
               icon={SearchX}
               title="No repositories in this view"

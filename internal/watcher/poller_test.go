@@ -3,6 +3,7 @@ package watcher
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -101,5 +102,209 @@ func TestPollerEmitsAfterSharedGitDirectoryChange(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for shared Git directory invalidation")
+	}
+}
+
+func TestPollerCoalescesFilesystemEventBursts(t *testing.T) {
+	root := t.TempDir()
+	gitDir := filepath.Join(root, ".git")
+	if err := os.Mkdir(gitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	events := make(chan Invalidation, 32)
+	poller := NewPoller(50 * time.Millisecond)
+	defer poller.Close()
+	if err := poller.Watch(context.Background(), "repo", root, gitDir, func(event Invalidation) { events <- event }); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "busy.txt")
+	for index := range 25 {
+		if err := os.WriteFile(path, []byte{byte(index)}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	event := waitInvalidation(t, events)
+	if event.Reason != "filesystem_change" {
+		t.Fatalf("event = %#v", event)
+	}
+	select {
+	case duplicate := <-events:
+		t.Fatalf("event burst was not coalesced: %#v", duplicate)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestPollerWatchesDirectoriesCreatedAfterRegistration(t *testing.T) {
+	root := t.TempDir()
+	gitDir := filepath.Join(root, ".git")
+	if err := os.Mkdir(gitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	events := make(chan Invalidation, 4)
+	poller := NewPoller(10 * time.Millisecond)
+	defer poller.Close()
+	if err := poller.Watch(context.Background(), "repo", root, gitDir, func(event Invalidation) { events <- event }); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(root, "new", "nested")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "file.txt"), []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if event := waitInvalidation(t, events); event.Reason != "filesystem_change" {
+		t.Fatalf("create event = %#v", event)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(nested, "file.txt"), []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if event := waitInvalidation(t, events); event.Reason != "filesystem_change" {
+		t.Fatalf("nested write event = %#v", event)
+	}
+}
+
+func TestPollerFallsBackWhenNativeEventsDoNotInvalidateGitState(t *testing.T) {
+	root := t.TempDir()
+	gitDir := filepath.Join(root, ".git")
+	if err := os.Mkdir(gitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "executable.sh")
+	if err := os.WriteFile(path, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	events := make(chan Invalidation, 4)
+	poller := NewPoller(10 * time.Millisecond)
+	poller.FallbackInterval = 20 * time.Millisecond
+	defer poller.Close()
+	if err := poller.Watch(context.Background(), "repo", root, gitDir, func(event Invalidation) { events <- event }); err != nil {
+		t.Fatal(err)
+	}
+	// Chmod events are intentionally not treated as immediate invalidations:
+	// they are noisy on some editors, while the fallback fingerprint still
+	// catches meaningful executable-bit changes.
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if event := waitInvalidation(t, events); event.Reason != "polling_fallback" {
+		t.Fatalf("fallback event = %#v", event)
+	}
+}
+
+func TestPollerPrunesNestedRepositoriesFromParentWatch(t *testing.T) {
+	root := t.TempDir()
+	gitDir := filepath.Join(root, ".git")
+	nested := filepath.Join(root, "nested")
+	if err := os.MkdirAll(gitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(nested, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nestedFile := filepath.Join(nested, "tracked.txt")
+	if err := os.WriteFile(nestedFile, []byte("initial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	events := make(chan Invalidation, 4)
+	poller := NewPoller(10 * time.Millisecond)
+	poller.FallbackInterval = time.Second
+	defer poller.Close()
+	if err := poller.Watch(context.Background(), "repo", root, gitDir, func(event Invalidation) { events <- event }); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nestedFile, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-events:
+		t.Fatalf("nested repository event leaked into parent watch: %#v", event)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := os.WriteFile(filepath.Join(root, "parent.txt"), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if event := waitInvalidation(t, events); event.Reason != "filesystem_change" {
+		t.Fatalf("parent event = %#v", event)
+	}
+}
+
+func TestPollerDetectsExternalStageUnstageAndCommit(t *testing.T) {
+	root := t.TempDir()
+	runGit(t, root, "init", "-b", "main")
+	runGit(t, root, "config", "user.email", "gitviewer@example.test")
+	runGit(t, root, "config", "user.name", "GitViewer Test")
+	path := filepath.Join(root, "tracked.txt")
+	if err := os.WriteFile(path, []byte("initial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, root, "add", "--", "tracked.txt")
+	runGit(t, root, "commit", "-m", "initial")
+
+	events := make(chan Invalidation, 16)
+	poller := NewPoller(10 * time.Millisecond)
+	defer poller.Close()
+	if err := poller.Watch(context.Background(), "repo", root, filepath.Join(root, ".git"), func(event Invalidation) { events <- event }); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFilesystemInvalidation(t, events, "working-tree edit")
+	runGit(t, root, "add", "--", "tracked.txt")
+	waitFilesystemInvalidation(t, events, "stage")
+	runGit(t, root, "restore", "--staged", "--", "tracked.txt")
+	waitFilesystemInvalidation(t, events, "unstage")
+	runGit(t, root, "add", "--", "tracked.txt")
+	waitFilesystemInvalidation(t, events, "restage")
+	runGit(t, root, "commit", "-m", "external")
+	waitFilesystemInvalidation(t, events, "commit")
+}
+
+func waitInvalidation(t *testing.T, events <-chan Invalidation) Invalidation {
+	t.Helper()
+	select {
+	case event := <-events:
+		return event
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for repository invalidation")
+		return Invalidation{}
+	}
+}
+
+func waitFilesystemInvalidation(t *testing.T, events <-chan Invalidation, operation string) {
+	t.Helper()
+	event := waitInvalidation(t, events)
+	if event.RepositoryID != "repo" || event.Reason != "filesystem_change" {
+		t.Fatalf("%s event = %#v", operation, event)
+	}
+}
+
+func runGit(t *testing.T, directory string, args ...string) {
+	t.Helper()
+	command := exec.Command("git", args...)
+	command.Dir = directory
+	command.Env = append(os.Environ(), "LC_ALL=C")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, output)
 	}
 }

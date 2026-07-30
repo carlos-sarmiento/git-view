@@ -46,7 +46,7 @@ export function App() {
         <div className="app-stage">
           <div className="app-stage__content">
             {selectedRepositoryId ? (
-              <RepositoryWorkspace repositoryId={selectedRepositoryId} />
+              <RepositoryWorkspace key={selectedRepositoryId} repositoryId={selectedRepositoryId} />
             ) : (
               <Dashboard />
             )}

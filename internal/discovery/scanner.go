@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -147,6 +148,14 @@ func (s Scanner) Scan(ctx context.Context, roots []config.Root, exclusions []con
 					reportMu.Unlock()
 					return nil
 				}
+				if reason, managed := managedDirectoryReason(path, entry); managed {
+					reportMu.Lock()
+					report.Excluded = append(report.Excluded, Skip{
+						RootID: root.ID, Path: path, Category: "excluded", Reason: reason,
+					})
+					reportMu.Unlock()
+					return filepath.SkipDir
+				}
 				if entry.IsDir() {
 					atomic.AddInt64(&report.DirectoriesVisited, 1)
 				}
@@ -212,6 +221,77 @@ func symlinkSkipReason(path, canonicalRoot string) string {
 		return "symlink not followed: target escapes configured root"
 	}
 	return "symlink not followed"
+}
+
+func managedDirectoryReason(path string, entry fs.DirEntry) (string, bool) {
+	if !entry.IsDir() {
+		return "", false
+	}
+
+	name := entry.Name()
+	switch name {
+	case "node_modules":
+		return "built-in exclusion: JavaScript/TypeScript dependency directory", true
+	case ".venv", "venv", ".tox", ".nox":
+		return "built-in exclusion: Python managed environment directory", true
+	case "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache":
+		return "built-in exclusion: Python generated cache directory", true
+	case "vcpkg_installed":
+		return "built-in exclusion: C/C++ vcpkg dependency directory", true
+	case "vendor":
+		if directoryHasNamedFile(filepath.Dir(path), "go.mod", "go.work") {
+			return "built-in exclusion: Go vendored dependency directory", true
+		}
+	case "target":
+		if directoryHasNamedFile(filepath.Dir(path), "Cargo.toml") {
+			return "built-in exclusion: Rust build and dependency directory", true
+		}
+	case "bin", "obj":
+		if directoryHasFileSuffix(filepath.Dir(path), ".csproj", ".fsproj", ".vbproj") {
+			return "built-in exclusion: .NET generated build directory", true
+		}
+	case "packages":
+		if directoryHasFileSuffix(filepath.Dir(path), ".sln", ".slnx") {
+			return "built-in exclusion: .NET managed package directory", true
+		}
+	case "build", "out", "_deps":
+		if directoryHasNamedFile(filepath.Dir(path), "CMakeLists.txt", "meson.build", "Makefile", "makefile", "configure", "configure.ac") {
+			return "built-in exclusion: C/C++ generated build directory", true
+		}
+	default:
+		if strings.HasPrefix(name, "cmake-build-") {
+			return "built-in exclusion: C/C++ CMake build directory", true
+		}
+	}
+	return "", false
+}
+
+func directoryHasNamedFile(directory string, names ...string) bool {
+	for _, name := range names {
+		info, err := os.Stat(filepath.Join(directory, name))
+		if err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func directoryHasFileSuffix(directory string, suffixes ...string) bool {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		for _, suffix := range suffixes {
+			if strings.HasSuffix(strings.ToLower(entry.Name()), suffix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Register validates one exact working-tree path under a configured root.

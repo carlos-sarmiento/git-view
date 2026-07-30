@@ -1,7 +1,8 @@
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
+import type { FileContent } from "../../api/types";
 import { useUIStore } from "../../app/store";
 import { renderWithClient } from "../../test/render";
 import { FilesWorkspace } from "./FilesWorkspace";
@@ -68,5 +69,55 @@ describe("FilesWorkspace states", () => {
     renderWithClient(<FilesWorkspace repositoryId="repo-1" />);
 
     expect(await screen.findByRole("treeitem", { name: "src" })).toBeInTheDocument();
+  });
+
+  it("clears the previous file and shows an accessible spinner while the next file loads", async () => {
+    let resolveNextFile: ((file: FileContent) => void) | undefined;
+    useUIStore.setState({ selectedPath: "src/first.ts" });
+    vi.spyOn(api, "tree").mockResolvedValue([
+      { name: "first.ts", path: "src/first.ts", type: "file" },
+      { name: "second.md", path: "docs/second.md", type: "file" },
+    ]);
+    vi.spyOn(api, "status").mockResolvedValue({
+      repositoryId: "repo-1",
+      files: [],
+      refreshedAt: "2026-07-26T00:00:00Z",
+    });
+    vi.spyOn(api, "file").mockImplementation((_id, path) => {
+      if (path === "src/first.ts") {
+        return Promise.resolve({
+          path,
+          language: "typescript",
+          size: 12,
+          truncated: false,
+          content: "first file",
+        });
+      }
+      return new Promise<FileContent>((resolve) => {
+        resolveNextFile = resolve;
+      });
+    });
+    renderWithClient(<FilesWorkspace repositoryId="repo-1" />);
+
+    expect(await screen.findByText("typescript · 12 B")).toBeInTheDocument();
+
+    act(() => useUIStore.getState().selectPath("docs/second.md"));
+
+    const loading = screen.getByRole("status", { name: "Loading file content" });
+    expect(loading).toHaveTextContent("docs/second.md");
+    expect(screen.queryByText("typescript · 12 B")).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveNextFile?.({
+        path: "docs/second.md",
+        language: "markdown",
+        size: 24,
+        truncated: false,
+        content: "second file",
+      });
+    });
+
+    expect(await screen.findByText("markdown · 24 B")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading file content" })).not.toBeInTheDocument();
   });
 });

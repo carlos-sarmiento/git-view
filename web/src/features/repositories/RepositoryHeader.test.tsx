@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
@@ -59,6 +59,21 @@ function mockRepositoryQueries() {
 }
 
 describe("RepositoryHeader publication", () => {
+  it("blocks the toolbar while repository data loads", () => {
+    vi.spyOn(api, "repository").mockReturnValue(new Promise(() => {}));
+    vi.spyOn(api, "branches").mockReturnValue(new Promise(() => {}));
+    renderWithClient(<RepositoryHeader repositoryId="new-repository" />);
+
+    const toolbar = screen.getByRole("banner", { name: "Repository toolbar" });
+    expect(toolbar).toHaveAttribute("aria-busy", "true");
+    const loading = within(toolbar).getByRole("status", {
+      name: "Loading repository toolbar",
+    });
+    expect(loading).toHaveTextContent("Loading");
+    expect(loading.querySelector(".button-spinner")).toBeInTheDocument();
+    expect(within(toolbar).queryByRole("button")).not.toBeInTheDocument();
+  });
+
   it("offers configured remotes before any remote-tracking refs exist", async () => {
     mockRepositoryQueries();
     const user = userEvent.setup();
@@ -159,6 +174,97 @@ describe("RepositoryHeader publication", () => {
       status: "succeeded",
       createdAt: "2026-07-26T00:00:00Z",
     });
+  });
+
+  it("keeps the push spinner visible while the queued Git operation is still active", async () => {
+    mockRepositoryQueries();
+    const pushRepository = { ...repository, upstream: "origin/main", ahead: 1 };
+    vi.mocked(api.repository).mockResolvedValue(pushRepository);
+    let resolveOperations:
+      ((value: Awaited<ReturnType<typeof api.operations>>) => void) | undefined;
+    vi.spyOn(api, "operations").mockReturnValue(
+      new Promise((resolve) => {
+        resolveOperations = resolve;
+      }),
+    );
+    let resolveRun: ((value: Awaited<ReturnType<typeof api.run>>) => void) | undefined;
+    const run = vi.spyOn(api, "run").mockReturnValue(
+      new Promise((resolve) => {
+        resolveRun = resolve;
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithClient(<RepositoryHeader repositoryId="new-repository" />);
+
+    await user.click(await screen.findByRole("button", { name: "Push" }));
+    const submitting = screen.getByRole("button", { name: "Pushing repository" });
+    expect(submitting).toBeDisabled();
+    expect(submitting).toHaveAttribute("aria-busy", "true");
+    expect(submitting.querySelector(".button-spinner")).toBeInTheDocument();
+
+    const queued = {
+      id: "push-operation-1",
+      repositoryId: pushRepository.id,
+      repositoryName: pushRepository.name,
+      kind: "push",
+      label: "Push main",
+      status: "queued" as const,
+      createdAt: "2026-07-28T13:56:04Z",
+    };
+    await act(async () => resolveRun?.(queued));
+
+    const queuedButton = await screen.findByRole("button", { name: "Pushing repository" });
+    expect(queuedButton).toBeDisabled();
+    expect(queuedButton.querySelector(".button-spinner")).toBeInTheDocument();
+    await user.click(queuedButton);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    await act(async () => resolveOperations?.([]));
+    expect(screen.getByRole("button", { name: "Pushing repository" })).toBeDisabled();
+  });
+
+  it("does not revive a push that completed before its submission response was handled", async () => {
+    mockRepositoryQueries();
+    const pushRepository = { ...repository, upstream: "origin/main", ahead: 1 };
+    vi.mocked(api.repository).mockResolvedValue(pushRepository);
+    let resolveOperations:
+      ((value: Awaited<ReturnType<typeof api.operations>>) => void) | undefined;
+    vi.spyOn(api, "operations").mockReturnValue(
+      new Promise((resolve) => {
+        resolveOperations = resolve;
+      }),
+    );
+    let resolveRun: ((value: Awaited<ReturnType<typeof api.run>>) => void) | undefined;
+    vi.spyOn(api, "run").mockReturnValue(
+      new Promise((resolve) => {
+        resolveRun = resolve;
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithClient(<RepositoryHeader repositoryId="new-repository" />);
+
+    await user.click(await screen.findByRole("button", { name: "Push" }));
+    const queued = {
+      id: "fast-push-operation",
+      repositoryId: pushRepository.id,
+      repositoryName: pushRepository.name,
+      kind: "push",
+      label: "Push main",
+      status: "queued" as const,
+      createdAt: "2026-07-28T13:56:04Z",
+    };
+    await act(async () =>
+      resolveOperations?.([
+        {
+          ...queued,
+          status: "succeeded",
+          completedAt: "2026-07-28T13:56:05Z",
+        },
+      ]),
+    );
+    await act(async () => resolveRun?.(queued));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Push" })).toBeEnabled());
   });
 
   it("closes the branch menu after a successful checkout", async () => {

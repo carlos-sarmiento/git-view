@@ -14,7 +14,15 @@ import { useCommit, useCommitDiff, useCommits, useRepositoryStatus } from "../..
 import type { CommitSummary, FileDiff as StructuredFileDiff } from "../../api/types";
 import { relativeTime } from "../../app/format";
 import { useSyncedPanelLayout } from "../../app/panelLayouts";
-import { ActionError, Pill, Skeleton, StatusPip, cx } from "../../design-system/primitives";
+import {
+  ActionError,
+  ButtonSpinner,
+  ContentLoadingState,
+  Pill,
+  Skeleton,
+  StatusPip,
+  cx,
+} from "../../design-system/primitives";
 import { CommitGraph } from "./CommitGraph";
 
 const commitFileStatusCode = {
@@ -31,15 +39,24 @@ const commitFileStatusCode = {
   ignored: "I",
 } as const;
 
-function CommitFilePreview({ diff }: { diff: StructuredFileDiff | undefined }) {
-  if (!diff)
+function CommitFilePreview({
+  diff,
+  loading,
+  path,
+}: {
+  diff: StructuredFileDiff | undefined;
+  loading: boolean;
+  path: string;
+}) {
+  if (loading)
     return (
-      <div className="commit-diff-skeleton">
-        <Skeleton />
-        <Skeleton />
-        <Skeleton />
-      </div>
+      <ContentLoadingState
+        className="commit-diff-loading-state"
+        label="Loading commit diff"
+        detail={path}
+      />
     );
+  if (!diff) return null;
   if (diff.binary)
     return <p className="commit-diff-note">Binary change. Text preview is unavailable.</p>;
   if (diff.hunks.length === 0)
@@ -77,10 +94,11 @@ function CommitDetails({
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const activePath = selectedPath ?? detail?.changedFiles[0]?.path ?? null;
   const {
-    data: fileDiff,
+    data: queriedFileDiff,
     isFetching: diffFetching,
     error: diffError,
   } = useCommitDiff(repositoryId, commit?.sha ?? null, activePath);
+  const fileDiff = queriedFileDiff?.path === activePath ? queriedFileDiff : undefined;
 
   if (!commit)
     return (
@@ -166,10 +184,16 @@ function CommitDetails({
         <section className="commit-diff-preview">
           <header>
             <strong>{activePath}</strong>
-            {diffFetching && <span>refreshing</span>}
+            {diffFetching && fileDiff && <span>refreshing</span>}
           </header>
           <ActionError error={diffError} title="Commit diff could not be loaded" />
-          {!diffError && <CommitFilePreview diff={fileDiff} />}
+          {!diffError && (
+            <CommitFilePreview
+              diff={fileDiff}
+              loading={diffFetching && !fileDiff}
+              path={activePath}
+            />
+          )}
         </section>
       )}
     </aside>
@@ -308,9 +332,11 @@ export function HistoryWorkspace({ repositoryId }: { repositoryId: string }) {
             />
             <button
               type="button"
+              aria-busy={history.isFetchingNextPage || undefined}
               disabled={!history.hasNextPage || history.isFetchingNextPage}
               onClick={() => void history.fetchNextPage()}
             >
+              {history.isFetchingNextPage && <ButtonSpinner size={12} />}
               {history.isFetchingNextPage
                 ? "Loading older commits…"
                 : history.hasNextPage

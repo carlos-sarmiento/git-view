@@ -1,11 +1,13 @@
 import {
   AlertTriangle,
   Archive,
+  Boxes,
   Check,
   ChevronLeft,
   ChevronRight,
   CircleDot,
   GitBranch,
+  GitFork,
   Home,
   MoreHorizontal,
   MonitorDown,
@@ -16,14 +18,26 @@ import {
   Sun,
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 import { useRepositories } from "../../api/queries";
 import type { AttentionFilter } from "../../api/types";
 import { relativeTime, repositoryDisplayName } from "../../app/format";
 import { useInstallableApp } from "../../app/install";
 import { useUIStore } from "../../app/store";
-import { GitViewerMark, IconButton, StatusPip, cx } from "../../design-system/primitives";
-import { filterRepositories, repositoryFilterOptions } from "./repositoryFilters";
+import {
+  BlockingLoadingState,
+  GitViewerMark,
+  IconButton,
+  StatusPip,
+  cx,
+} from "../../design-system/primitives";
+import {
+  filterRepositories,
+  organizeRepositories,
+  repositoryFilterOptions,
+} from "./repositoryFilters";
+import type { RepositoryHierarchyEntry } from "./repositoryFilters";
+import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
 
 const pinnedFilterValues = new Set<AttentionFilter>(["all", "dirty", "staged"]);
 const pinnedFilterOptions = repositoryFilterOptions.filter((filter) =>
@@ -203,6 +217,8 @@ export function RepositoryRail() {
     setRepositoryQuery,
     attentionFilter,
     setAttentionFilter,
+    worktreesVisible,
+    setWorktreesVisible,
     railCollapsed,
     setRailCollapsed,
     theme,
@@ -213,16 +229,49 @@ export function RepositoryRail() {
     () => filterRepositories(repositories, repositoryQuery, attentionFilter),
     [repositories, repositoryQuery, attentionFilter],
   );
-  const pinned = filtered.filter((repository) => repository.pinned);
+  const organized = useMemo(
+    () => organizeRepositories(filtered, worktreesVisible),
+    [filtered, worktreesVisible],
+  );
+  const pinned = organized.filter(({ root }) => root.pinned);
   const groups = Object.entries(
-    filtered
-      .filter((repository) => !repository.pinned)
-      .reduce<Record<string, typeof filtered>>((acc, repository) => {
-        const group = repository.group ?? repository.rootName;
-        (acc[group] ??= []).push(repository);
+    organized
+      .filter(({ root }) => !root.pinned)
+      .reduce<Record<string, RepositoryHierarchyEntry[]>>((acc, entry) => {
+        const sectionRepository = entry.root;
+        const group = sectionRepository.group ?? sectionRepository.rootName;
+        (acc[group] ??= []).push(entry);
         return acc;
       }, {}),
   );
+  const worktreeCount = repositories.filter((repository) => repository.worktree?.isLinked).length;
+
+  if (isLoading && repositories.length === 0) {
+    return (
+      <aside
+        className={cx(
+          "repository-rail",
+          "repository-rail--loading",
+          railCollapsed && "repository-rail--collapsed",
+        )}
+        aria-label="Repository navigation"
+        aria-busy="true"
+      >
+        <div className={railCollapsed ? "rail-brand" : "rail-header"} aria-hidden="true">
+          <span className="rail-brand">
+            <GitViewerMark />
+            {!railCollapsed && (
+              <span>
+                <strong>GitViewer</strong>
+                <small>repository control</small>
+              </span>
+            )}
+          </span>
+        </div>
+        <BlockingLoadingState label="Loading repositories" />
+      </aside>
+    );
+  }
 
   if (railCollapsed) {
     return (
@@ -267,18 +316,30 @@ export function RepositoryRail() {
     );
   }
 
-  const renderRepository = (repository: (typeof filtered)[number]) => (
+  const renderRepository = ({ repository, parent, depth }: RepositoryHierarchyEntry) => (
     <button
       key={repository.id}
       type="button"
-      className={cx("rail-repository", selectedRepositoryId === repository.id && "is-selected")}
+      className={cx(
+        "rail-repository",
+        repository.worktree?.isLinked && "rail-repository--worktree",
+        parent && "rail-repository--nested-worktree",
+        selectedRepositoryId === repository.id && "is-selected",
+      )}
+      style={{ "--repository-depth": depth } as CSSProperties}
       onClick={() => selectRepository(repository.id)}
       aria-current={selectedRepositoryId === repository.id ? "page" : undefined}
     >
       <span className={cx("rail-repository__edge", `is-${repository.health}`)} />
       <span className="rail-repository__main">
-        <span className="rail-repository__name">
+        <span className="rail-repository__name" title={repositoryDisplayName(repository)}>
           {repository.pinned && <Pin size={11} aria-label="Pinned" />}
+          {repository.worktree?.isLinked && (
+            <GitFork className="worktree-icon" size={11} aria-label="Linked worktree" />
+          )}
+          {repository.submodule?.isSubmodule && (
+            <Boxes className="worktree-icon" size={11} aria-label="Git submodule" />
+          )}
           {repositoryDisplayName(repository)}
         </span>
         <code
@@ -346,19 +407,26 @@ export function RepositoryRail() {
         <input
           value={repositoryQuery}
           onChange={(event) => setRepositoryQuery(event.target.value)}
-          placeholder="Find name, path, branch…"
+          placeholder="Find repositories…"
         />
         <kbd>/</kbd>
       </label>
 
       <RepositoryRailFilters value={attentionFilter} onChange={setAttentionFilter} />
 
+      <WorktreeVisibilityToggle
+        className="rail-worktree-toggle"
+        count={worktreeCount}
+        visible={worktreesVisible}
+        onChange={setWorktreesVisible}
+      />
+
       <div className="rail-list">
         {isLoading &&
           Array.from({ length: 7 }, (_, index) => (
             <span className="rail-repository-skeleton" key={index} />
           ))}
-        {!isLoading && filtered.length === 0 && (
+        {!isLoading && organized.length === 0 && (
           <div className="rail-empty">No repositories match this view.</div>
         )}
         {pinned.length > 0 && (

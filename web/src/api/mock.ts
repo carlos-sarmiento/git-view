@@ -108,6 +108,7 @@ export const mockRepositories: RepositorySummary[] = [
     lastActivity: minutesAgo(8),
     remote: "origin",
     lastOperation: { kind: "commit", state: "succeeded", completedAt: minutesAgo(12) },
+    worktree: { isLinked: true, mainRepositoryId: "orchard" },
   },
   {
     id: "archive",
@@ -539,7 +540,7 @@ export const mockPublicConfig: PublicConfig = {
     { id: "infrastructure", name: "Infrastructure" },
   ],
   limits: { maxDiffBytes: 2_097_152, maxDiffLines: 20_000, maxFileViewBytes: 2_097_152 },
-  refresh: { dashboardIntervalMs: 15_000, activeRepositoryDebounceMs: 250 },
+  refresh: { dashboardIntervalMs: 60_000, activeRepositoryDebounceMs: 250 },
 };
 
 export const mockExclusions: Exclusion[] = [

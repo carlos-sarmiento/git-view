@@ -118,7 +118,7 @@ repository_roots:
     path: "${runtime_dir}/root"
 exclusions: []
 full_scan_interval: "1h"
-dashboard_status_refresh_interval: "1s"
+dashboard_status_refresh_interval: "1m"
 active_repository_refresh_debounce: "100ms"
 git_operation_timeout: "10s"
 maximum_diff_bytes: 1048576

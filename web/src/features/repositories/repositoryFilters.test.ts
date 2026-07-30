@@ -3,6 +3,7 @@ import { mockRepositories } from "../../api/mock";
 import {
   filterRepositories,
   matchesRepositoryFilter,
+  organizeRepositories,
   visibleRepositoryWindow,
 } from "./repositoryFilters";
 
@@ -59,5 +60,88 @@ describe("repository filters", () => {
     expect(visible).toHaveLength(200);
     expect(visible[0]?.id).toBe("repo-0");
     expect(visible.at(-1)?.id).toBe("repo-199");
+  });
+
+  it("places linked worktrees immediately beneath their indexed main repository", () => {
+    const organized = organizeRepositories(mockRepositories, true);
+    const mainIndex = organized.findIndex(({ repository }) => repository.id === "orchard");
+
+    expect(organized[mainIndex + 1]?.repository.id).toBe("console-worktree");
+    expect(organized[mainIndex + 1]?.parent?.id).toBe("orchard");
+  });
+
+  it("recursively nests submodules and their linked worktrees beneath the true repository", () => {
+    const base = mockRepositories[0];
+    const superproject = { ...base, id: "superproject", name: "superproject" };
+    const submodule = {
+      ...base,
+      id: "submodule",
+      name: "submodule",
+      submodule: { isSubmodule: true, parentRepositoryId: "superproject" },
+    };
+    const linked = {
+      ...base,
+      id: "linked",
+      name: "linked",
+      worktree: { isLinked: true, mainRepositoryId: "submodule" },
+      // Worktree identity takes precedence over any stale submodule metadata.
+      submodule: { isSubmodule: true, parentRepositoryId: "superproject" },
+    };
+    const nestedSubmodule = {
+      ...base,
+      id: "nested-submodule",
+      name: "nested-submodule",
+      submodule: { isSubmodule: true, parentRepositoryId: "linked" },
+    };
+
+    const organized = organizeRepositories(
+      [nestedSubmodule, linked, submodule, superproject],
+      true,
+    );
+
+    expect(organized.map(({ repository }) => repository.id)).toEqual([
+      "superproject",
+      "submodule",
+      "linked",
+      "nested-submodule",
+    ]);
+    expect(organized.map(({ depth }) => depth)).toEqual([0, 1, 2, 3]);
+    expect(organized[2]).toMatchObject({
+      parent: { id: "submodule" },
+      root: { id: "superproject" },
+      relationship: "worktree",
+    });
+    expect(organized[3]).toMatchObject({
+      parent: { id: "linked" },
+      root: { id: "superproject" },
+      relationship: "submodule",
+    });
+  });
+
+  it("can hide linked worktrees even when their main repository is not indexed", () => {
+    const orphan = {
+      ...mockRepositories[0],
+      id: "orphan-worktree",
+      worktree: { isLinked: true },
+    };
+    const organized = organizeRepositories([...mockRepositories, orphan], false);
+
+    expect(organized.some(({ repository }) => repository.id === "console-worktree")).toBe(false);
+    expect(organized.some(({ repository }) => repository.id === "orphan-worktree")).toBe(false);
+    expect(organized.some(({ repository }) => repository.id === "orchard")).toBe(true);
+  });
+
+  it("keeps submodules visible when linked worktrees are hidden", () => {
+    const submodule = {
+      ...mockRepositories[0],
+      id: "submodule",
+      submodule: { isSubmodule: true, parentRepositoryId: "orchard" },
+    };
+    const organized = organizeRepositories([...mockRepositories, submodule], false);
+
+    expect(organized.some(({ repository }) => repository.id === "submodule")).toBe(true);
+    expect(organized.find(({ repository }) => repository.id === "submodule")?.parent?.id).toBe(
+      "orchard",
+    );
   });
 });

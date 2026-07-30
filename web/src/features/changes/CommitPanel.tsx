@@ -9,8 +9,12 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useState } from "react";
-import { useRunOperation } from "../../api/queries";
-import { ActionError, Pill, cx } from "../../design-system/primitives";
+import { useOperations, useRunOperation } from "../../api/queries";
+import { ActionError, ButtonSpinner, Pill, cx } from "../../design-system/primitives";
+import {
+  operationMatchesAction,
+  repositoryOperationsInFlight,
+} from "../operations/operationActivity";
 
 export function CommitPanel({
   repositoryId,
@@ -32,13 +36,19 @@ export function CommitPanel({
   const [mode, setMode] = useState<"staged" | "all-tracked" | "amend">("staged");
   const [acknowledgePublishedAmend, setAcknowledgePublishedAmend] = useState(false);
   const operation = useRunOperation(repositoryId);
+  const { data: operations = [] } = useOperations();
+  const commitPending =
+    operation.isPending ||
+    repositoryOperationsInFlight(operations, repositoryId).some((activeOperation) =>
+      operationMatchesAction(activeOperation.kind, "commits"),
+    );
   const canCommit =
     summary.trim().length > 0 &&
     (stagedCount > 0 || mode === "all-tracked" || mode === "amend") &&
     (mode !== "amend" || !publishedLikely || acknowledgePublishedAmend);
 
   const submit = () => {
-    if (!canCommit) return;
+    if (!canCommit || commitPending) return;
     operation.mutate(
       {
         operation: "commits",
@@ -196,12 +206,24 @@ export function CommitPanel({
               : "Reuses the current index"}
         </span>
         <div className="split-commit">
-          <button type="button" disabled={!canCommit || operation.isPending} onClick={submit}>
-            {operation.isPending ? "Queueing…" : mode === "amend" ? "Amend commit" : "Commit"}
+          <button
+            type="button"
+            aria-busy={commitPending || undefined}
+            disabled={!canCommit || commitPending}
+            onClick={submit}
+          >
+            {commitPending && <ButtonSpinner />}
+            {commitPending
+              ? mode === "amend"
+                ? "Amending…"
+                : "Committing…"
+              : mode === "amend"
+                ? "Amend commit"
+                : "Commit"}
           </button>
           <button
             type="button"
-            disabled={!canCommit || operation.isPending}
+            disabled={!canCommit || commitPending}
             aria-label="Commit options"
             title="Commit options"
           >

@@ -6,11 +6,15 @@ import (
 	"errors"
 	"hash/fnv"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 type Invalidation struct {
@@ -19,15 +23,20 @@ type Invalidation struct {
 	Reason       string    `json:"reason"`
 }
 
-// Poller is the correctness fallback for filesystems where native watch
-// delivery is unavailable or overflows. It intentionally fingerprints Git
-// control files plus working-tree metadata rather than treating events as Git
-// state themselves.
+const defaultFallbackInterval = 15 * time.Second
+
+// Poller uses native filesystem notifications for responsive updates and a
+// slower metadata fingerprint as a correctness fallback. Filesystem events are
+// only invalidation hints; callers still read authoritative state from Git.
+//
+// The type name is retained for compatibility with existing diagnostics and
+// server wiring.
 type Poller struct {
-	Interval time.Duration
-	mu       sync.Mutex
-	active   map[string]watch
-	nextID   atomic.Uint64
+	Interval         time.Duration
+	FallbackInterval time.Duration
+	mu               sync.Mutex
+	active           map[string]watch
+	nextID           atomic.Uint64
 }
 
 type watch struct {
@@ -39,19 +48,35 @@ func NewPoller(interval time.Duration) *Poller {
 	if interval <= 0 {
 		interval = time.Second
 	}
-	return &Poller{Interval: interval, active: make(map[string]watch)}
+	return &Poller{
+		Interval:         interval,
+		FallbackInterval: defaultFallbackInterval,
+		active:           make(map[string]watch),
+	}
 }
 
 func (p *Poller) Watch(parent context.Context, repositoryID, worktreePath, gitDir string, notify func(Invalidation)) error {
 	return p.WatchShared(parent, repositoryID, worktreePath, gitDir, gitDir, notify)
 }
 
-// WatchShared fingerprints both the worktree-specific Git directory and the
-// common Git directory so shared ref updates in linked worktrees are visible.
+// WatchShared observes both the worktree-specific Git directory and the common
+// Git directory so index changes and shared ref updates in linked worktrees are
+// visible.
 func (p *Poller) WatchShared(parent context.Context, repositoryID, worktreePath, gitDir, commonGitDir string, notify func(Invalidation)) error {
 	if repositoryID == "" || worktreePath == "" || gitDir == "" || commonGitDir == "" || notify == nil {
 		return errors.New("repository ID, worktree path, Git directory, and callback are required")
 	}
+
+	native, nativeErr := fsnotify.NewBufferedWatcher(4096)
+	if nativeErr == nil {
+		if err := addRepositoryWatches(native, worktreePath, gitDir, commonGitDir); err != nil {
+			_ = native.Close()
+			native = nil
+			nativeErr = err
+		}
+	}
+	initial, initialErr := fingerprint(worktreePath, gitDir, commonGitDir)
+
 	ctx, cancel := context.WithCancel(parent)
 	id := p.nextID.Add(1)
 	p.mu.Lock()
@@ -61,10 +86,16 @@ func (p *Poller) WatchShared(parent context.Context, repositoryID, worktreePath,
 	p.active[repositoryID] = watch{id: id, cancel: cancel}
 	p.mu.Unlock()
 
-	initial, _ := fingerprint(worktreePath, gitDir, commonGitDir)
 	go func() {
-		ticker := time.NewTicker(p.Interval)
-		defer ticker.Stop()
+		fallbackInterval := p.FallbackInterval
+		if fallbackInterval <= 0 {
+			fallbackInterval = defaultFallbackInterval
+		}
+		fallback := time.NewTicker(fallbackInterval)
+		defer fallback.Stop()
+		if native != nil {
+			defer native.Close()
+		}
 		defer func() {
 			p.mu.Lock()
 			if current, ok := p.active[repositoryID]; ok && current.id == id {
@@ -72,20 +103,110 @@ func (p *Poller) WatchShared(parent context.Context, repositoryID, worktreePath,
 			}
 			p.mu.Unlock()
 		}()
+
 		last := initial
+		haveFingerprint := initialErr == nil
+		var events <-chan fsnotify.Event
+		var watchErrors <-chan error
+		if native != nil {
+			events = native.Events
+			watchErrors = native.Errors
+		}
+
+		var debounce *time.Timer
+		var debounceC <-chan time.Time
+		pendingReason := ""
+		var pendingStarted time.Time
+		schedule := func(reason string) {
+			now := time.Now()
+			if debounceC == nil {
+				pendingReason = reason
+				pendingStarted = now
+			} else if reason == "watch_error" {
+				pendingReason = reason
+			}
+			deadline := now.Add(p.Interval)
+			maximumWindow := time.Second
+			if p.Interval > maximumWindow {
+				maximumWindow = p.Interval
+			}
+			maximumDeadline := pendingStarted.Add(maximumWindow)
+			if deadline.After(maximumDeadline) {
+				deadline = maximumDeadline
+			}
+			delay := time.Until(deadline)
+			if delay < 0 {
+				delay = 0
+			}
+			if debounce == nil {
+				debounce = time.NewTimer(delay)
+			} else {
+				if !debounce.Stop() {
+					select {
+					case <-debounce.C:
+					default:
+					}
+				}
+				debounce.Reset(delay)
+			}
+			debounceC = debounce.C
+		}
+		defer func() {
+			if debounce != nil {
+				debounce.Stop()
+			}
+		}()
+		if nativeErr != nil {
+			// Surface degraded native delivery while retaining the periodic
+			// fingerprint as a correctness path.
+			schedule("watch_error")
+		}
+
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case at := <-ticker.C:
+			case event, ok := <-events:
+				if !ok {
+					events = nil
+					schedule("watch_error")
+					continue
+				}
+				if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
+					continue
+				}
+				if event.Op&fsnotify.Create != 0 && shouldWatchCreatedDirectory(event.Name, worktreePath) {
+					if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
+						_ = addWatchTree(native, event.Name, true)
+					}
+				}
+				schedule("filesystem_change")
+			case _, ok := <-watchErrors:
+				if !ok {
+					watchErrors = nil
+					continue
+				}
+				schedule("watch_error")
+			case at := <-debounceC:
+				debounceC = nil
+				debounce = nil
+				notify(Invalidation{RepositoryID: repositoryID, At: at.UTC(), Reason: pendingReason})
+				pendingReason = ""
+				pendingStarted = time.Time{}
+			case at := <-fallback.C:
 				current, err := fingerprint(worktreePath, gitDir, commonGitDir)
 				if err != nil {
 					notify(Invalidation{RepositoryID: repositoryID, At: at.UTC(), Reason: "poll_error"})
 					continue
 				}
+				if !haveFingerprint {
+					last = current
+					haveFingerprint = true
+					continue
+				}
 				if current != last {
 					last = current
-					notify(Invalidation{RepositoryID: repositoryID, At: at.UTC(), Reason: "filesystem_change"})
+					notify(Invalidation{RepositoryID: repositoryID, At: at.UTC(), Reason: "polling_fallback"})
 				}
 			}
 		}
@@ -117,6 +238,119 @@ func (p *Poller) ActiveCount() int {
 	return len(p.active)
 }
 
+var managedWorktreeDirectories = map[string]struct{}{
+	"node_modules":    {},
+	".pnpm-store":     {},
+	".yarn":           {},
+	".venv":           {},
+	"venv":            {},
+	".tox":            {},
+	".nox":            {},
+	"__pycache__":     {},
+	".mypy_cache":     {},
+	".pytest_cache":   {},
+	".ruff_cache":     {},
+	"target":          {},
+	"vendor":          {},
+	"bin":             {},
+	"obj":             {},
+	"packages":        {},
+	"build":           {},
+	"out":             {},
+	"_deps":           {},
+	"vcpkg_installed": {},
+}
+
+func isManagedWorktreeDirectory(name string) bool {
+	if _, skip := managedWorktreeDirectories[name]; skip {
+		return true
+	}
+	return strings.HasPrefix(name, "cmake-build-")
+}
+
+func addRepositoryWatches(native *fsnotify.Watcher, worktreePath, gitDir, commonGitDir string) error {
+	if err := addWatchTree(native, worktreePath, true); err != nil {
+		return err
+	}
+	gitDirectories := []string{gitDir, commonGitDir}
+	seen := make(map[string]struct{}, len(gitDirectories))
+	for _, directory := range gitDirectories {
+		directory = filepath.Clean(directory)
+		if _, ok := seen[directory]; ok {
+			continue
+		}
+		seen[directory] = struct{}{}
+		if err := native.Add(directory); err != nil {
+			return err
+		}
+		for _, relative := range []string{"refs", "rebase-merge", "rebase-apply"} {
+			path := filepath.Join(directory, relative)
+			if err := addWatchTree(native, path, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func addWatchTree(native *fsnotify.Watcher, root string, pruneManaged bool) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		if path != root {
+			if entry.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if pruneManaged {
+				if isManagedWorktreeDirectory(entry.Name()) {
+					return filepath.SkipDir
+				}
+				if repositoryMarkerExists(path) {
+					return filepath.SkipDir
+				}
+			}
+		}
+		return native.Add(path)
+	})
+}
+
+func shouldWatchCreatedDirectory(path, worktreePath string) bool {
+	relative, err := filepath.Rel(worktreePath, path)
+	if err != nil || relative == "." || relative == ".." || filepath.IsAbs(relative) {
+		return false
+	}
+	for _, part := range splitPath(relative) {
+		if part == ".git" {
+			return false
+		}
+		if isManagedWorktreeDirectory(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func splitPath(path string) []string {
+	parts := make([]string, 0, 4)
+	for path != "." && path != string(filepath.Separator) {
+		directory, name := filepath.Split(path)
+		if name != "" {
+			parts = append(parts, name)
+		}
+		path = filepath.Clean(directory)
+	}
+	return parts
+}
+
+func repositoryMarkerExists(path string) bool {
+	_, err := os.Lstat(filepath.Join(path, ".git"))
+	return err == nil
+}
+
 func fingerprint(worktreePath string, gitDirectories ...string) (uint64, error) {
 	hash := fnv.New64a()
 	writeEntry := func(path string, entry fs.DirEntry, err error) error {
@@ -145,7 +379,21 @@ func fingerprint(worktreePath string, gitDirectories ...string) (uint64, error) 
 		_, _ = hash.Write(fields[:])
 		return nil
 	}
-	if err := filepath.WalkDir(worktreePath, writeEntry); err != nil {
+	if err := filepath.WalkDir(worktreePath, func(path string, entry fs.DirEntry, err error) error {
+		if err := writeEntry(path, entry, err); err != nil {
+			return err
+		}
+		if path == worktreePath || !entry.IsDir() {
+			return nil
+		}
+		if isManagedWorktreeDirectory(entry.Name()) {
+			return filepath.SkipDir
+		}
+		if repositoryMarkerExists(path) {
+			return filepath.SkipDir
+		}
+		return nil
+	}); err != nil {
 		return 0, err
 	}
 	seenGitDirectories := make(map[string]struct{}, len(gitDirectories))

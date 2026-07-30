@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { defaultSyncedUIPreferences } from "./preferences";
+import { defaultSyncedUIPreferences, uiPreferencesVersion } from "./preferences";
 import { syncedPreferencesFromState, useUIStore } from "./store";
 
 beforeEach(() => {
@@ -11,6 +11,7 @@ beforeEach(() => {
       history: [...defaultSyncedUIPreferences.paneLayouts.history],
       files: [...defaultSyncedUIPreferences.paneLayouts.files],
     },
+    worktreesVisible: true,
     fileTreeExpandedPaths: {},
   });
 });
@@ -49,5 +50,29 @@ describe("UI preference store", () => {
     expect(syncedPreferencesFromState(useUIStore.getState())).not.toHaveProperty(
       "fileTreeExpandedPaths",
     );
+  });
+
+  it("persists worktree visibility as a local-only repository filter", () => {
+    useUIStore.getState().setWorktreesVisible(false);
+
+    const persisted = JSON.parse(window.localStorage.getItem("gitviewer-ui-v1") ?? "{}") as {
+      state?: Record<string, unknown>;
+    };
+    expect(persisted.state?.worktreesVisible).toBe(false);
+    expect(syncedPreferencesFromState(useUIStore.getState())).not.toHaveProperty(
+      "worktreesVisible",
+    );
+  });
+
+  it("keeps the visible default when an existing persisted payload lacks the field", async () => {
+    window.localStorage.setItem(
+      "gitviewer-ui-v1",
+      JSON.stringify({ state: { theme: "light" }, version: uiPreferencesVersion }),
+    );
+
+    await useUIStore.persist.rehydrate();
+
+    expect(useUIStore.getState().theme).toBe("light");
+    expect(useUIStore.getState().worktreesVisible).toBe(true);
   });
 });

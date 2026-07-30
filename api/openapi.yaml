@@ -1508,6 +1508,8 @@ components:
         - lastActivity
         - lastOperation
         - stale
+        - worktree
+        - submodule
       properties:
         id:
           $ref: "#/components/schemas/OpaqueId"
@@ -1553,6 +1555,28 @@ components:
             - type: "null"
         stale:
           type: boolean
+        worktree:
+          $ref: "#/components/schemas/RepositoryWorktreeRelationship"
+        submodule:
+          $ref: "#/components/schemas/RepositorySubmoduleRelationship"
+    RepositoryWorktreeRelationship:
+      type: object
+      additionalProperties: false
+      required: [isLinked]
+      properties:
+        isLinked:
+          type: boolean
+        mainRepositoryId:
+          $ref: "#/components/schemas/OpaqueId"
+    RepositorySubmoduleRelationship:
+      type: object
+      additionalProperties: false
+      required: [isSubmodule]
+      properties:
+        isSubmodule:
+          type: boolean
+        parentRepositoryId:
+          $ref: "#/components/schemas/OpaqueId"
     Repository:
       type: object
       additionalProperties: false
@@ -1573,6 +1597,8 @@ components:
         - lastActivity
         - lastOperation
         - stale
+        - worktree
+        - submodule
         - filesystemPath
         - gitDirectory
         - commonGitDirectory
@@ -1618,6 +1644,10 @@ components:
             - type: "null"
         stale:
           type: boolean
+        worktree:
+          $ref: "#/components/schemas/RepositoryWorktreeRelationship"
+        submodule:
+          $ref: "#/components/schemas/RepositorySubmoduleRelationship"
         filesystemPath:
           type: string
           readOnly: true

@@ -11,7 +11,7 @@ import {
 } from "../../api/queries";
 import type { Exclusion } from "../../api/types";
 import { relativeTime } from "../../app/format";
-import { ActionError, DialogFrame, Pill, cx } from "../../design-system/primitives";
+import { ActionError, ButtonSpinner, DialogFrame, Pill, cx } from "../../design-system/primitives";
 import { validateExclusionReason, validateRelativeDiscoveryPath } from "./discoveryValidation";
 
 export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -36,6 +36,7 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
   const activeExcludeRoot = excludeRootId || roots[0]?.id || "";
   const rootNames = useMemo(() => new Map(roots.map((root) => [root.id, root.name])), [roots]);
   const latestScan = scans[0];
+  const scanPending = rescan.isPending || latestScan?.status === "running";
   const excludedPaths = latestScan?.report?.excluded ?? [];
   const inaccessiblePaths = latestScan?.report?.errors ?? [];
 
@@ -107,14 +108,16 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
             <button
               type="button"
               className="primary"
-              disabled={rescan.isPending}
+              aria-busy={scanPending || undefined}
+              disabled={scanPending}
               onClick={() =>
                 rescan.mutate(undefined, {
                   onSuccess: () => setNotice("Full discovery scan started."),
                 })
               }
             >
-              <Radar size={13} /> {rescan.isPending ? "Starting scan…" : "Rescan all roots"}
+              {scanPending ? <ButtonSpinner size={13} /> : <Radar size={13} />}
+              {scanPending ? "Scanning roots…" : "Rescan all roots"}
             </button>
           </>
         }
@@ -252,9 +255,10 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
             <button
               type="submit"
               className="discovery-submit"
+              aria-busy={registerRepository.isPending || undefined}
               disabled={registerRepository.isPending || roots.length === 0}
             >
-              <Plus size={13} />
+              {registerRepository.isPending ? <ButtonSpinner size={13} /> : <Plus size={13} />}
               {registerRepository.isPending ? "Registering…" : "Register repository"}
             </button>
           </form>
@@ -315,9 +319,11 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
             <button
               type="submit"
               className="discovery-submit"
+              aria-busy={createExclusion.isPending || undefined}
               disabled={createExclusion.isPending || roots.length === 0}
             >
-              <Ban size={13} /> {createExclusion.isPending ? "Saving…" : "Save exclusion"}
+              {createExclusion.isPending ? <ButtonSpinner size={13} /> : <Ban size={13} />}
+              {createExclusion.isPending ? "Saving…" : "Save exclusion"}
             </button>
           </form>
         </div>
@@ -371,6 +377,7 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
             <button
               type="button"
               className="danger"
+              aria-busy={deleteExclusion.isPending || undefined}
               disabled={!pendingDelete || deleteExclusion.isPending}
               onClick={() => {
                 if (!pendingDelete) return;
@@ -382,6 +389,7 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
                 });
               }}
             >
+              {deleteExclusion.isPending && <ButtonSpinner />}
               {deleteExclusion.isPending ? "Deleting…" : "Delete exclusion"}
             </button>
           </>

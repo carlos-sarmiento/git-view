@@ -22,6 +22,7 @@ interface UIState {
   diffMode: DiffMode;
   changeListMode: ChangeListMode;
   repositoryView: RepositoryView;
+  worktreesVisible: boolean;
   attentionFilter: AttentionFilter;
   repositoryQuery: string;
   selectedPath: string | null;
@@ -37,6 +38,7 @@ interface UIState {
   setDiffMode: (mode: DiffMode) => void;
   setChangeListMode: (mode: ChangeListMode) => void;
   setRepositoryView: (view: RepositoryView) => void;
+  setWorktreesVisible: (visible: boolean) => void;
   setAttentionFilter: (filter: AttentionFilter) => void;
   setRepositoryQuery: (query: string) => void;
   selectPath: (path: string | null, baseline?: "staged" | "unstaged") => void;
@@ -74,6 +76,7 @@ export const useUIStore = create<UIState>()(
       ...defaultSyncedUIPreferences,
       selectedRepositoryId: null,
       repositoryQuery: "",
+      worktreesVisible: true,
       selectedPath: null,
       selectedBaseline: "unstaged",
       fileTreeExpandedPaths: {},
@@ -84,6 +87,7 @@ export const useUIStore = create<UIState>()(
       setDiffMode: (diffMode) => set({ diffMode }),
       setChangeListMode: (changeListMode) => set({ changeListMode }),
       setRepositoryView: (repositoryView) => set({ repositoryView }),
+      setWorktreesVisible: (worktreesVisible) => set({ worktreesVisible }),
       setAttentionFilter: (attentionFilter) => set({ attentionFilter }),
       setRepositoryQuery: (repositoryQuery) => set({ repositoryQuery }),
       selectPath: (selectedPath, selectedBaseline) =>
@@ -123,6 +127,7 @@ export const useUIStore = create<UIState>()(
         diffMode: state.diffMode,
         changeListMode: state.changeListMode,
         repositoryView: state.repositoryView,
+        worktreesVisible: state.worktreesVisible,
         attentionFilter: state.attentionFilter,
         operationDrawerOpen: state.operationDrawerOpen,
         railCollapsed: state.railCollapsed,

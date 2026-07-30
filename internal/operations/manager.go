@@ -172,8 +172,8 @@ func (m *Manager) Enqueue(request Request) (Record, error) {
 		go m.worker(request.CommonGitDir, queue)
 	}
 	m.mu.Unlock()
-	m.publish(Event{Type: "operation.queued", Operation: record})
 	m.record(record)
+	m.publish(Event{Type: "operation.queued", Operation: record})
 	queue <- id
 	return record, nil
 }
@@ -237,8 +237,8 @@ func (m *Manager) Cancel(id string) (Record, error) {
 		}
 		m.mu.Unlock()
 	}
-	m.publish(Event{Type: "operation.cancelled", Operation: record})
 	m.record(record)
+	m.publish(Event{Type: "operation.cancelled", Operation: record})
 	return record, nil
 }
 
@@ -305,8 +305,8 @@ func (m *Manager) worker(_ string, queue <-chan string) {
 		item.record.StateBefore = before
 		running := cloneRecord(item.record)
 		m.mu.Unlock()
-		m.publish(Event{Type: "operation.running", Operation: running})
 		m.record(running)
+		m.publish(Event{Type: "operation.running", Operation: running})
 
 		result, runErr := item.run(ctx)
 		wasCancelled := errors.Is(ctx.Err(), context.Canceled)
@@ -337,8 +337,8 @@ func (m *Manager) worker(_ string, queue <-chan string) {
 		item.cancel = nil
 		finished := cloneRecord(item.record)
 		m.mu.Unlock()
-		m.publish(Event{Type: "operation." + string(finished.State), Operation: finished})
 		m.record(finished)
+		m.publish(Event{Type: "operation." + string(finished.State), Operation: finished})
 	}
 }
 

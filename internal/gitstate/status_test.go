@@ -1,13 +1,57 @@
 package gitstate_test
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/carlos-sarmiento/git-view/internal/gitexec"
 	"github.com/carlos-sarmiento/git-view/internal/gitstate"
 	"github.com/carlos-sarmiento/git-view/internal/repository"
 )
+
+func TestReaderStatusDoesNotRefreshIndex(t *testing.T) {
+	f := newGitFixture(t, true)
+	indexPath := filepath.Join(f.dir, ".git", "index")
+	before, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trackedPath := filepath.Join(f.dir, "tracked.txt")
+	info, err := os.Stat(trackedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := info.ModTime().Add(2 * time.Second)
+	if err := os.Chtimes(trackedPath, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+
+	runner, err := gitexec.NewRunner(f.git, 5*time.Second, 1<<20, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := (gitstate.Reader{Runner: runner}).Status(context.Background(), repository.Repository{
+		ID:           "repo",
+		WorktreePath: f.dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("background status refreshed the Git index")
+	}
+	if !status.Clean {
+		t.Fatalf("mtime-only change reported a dirty worktree: %+v", status)
+	}
+}
 
 func TestParsePorcelainV2RealGitMixedStatesAndUnusualPaths(t *testing.T) {
 	f := newGitFixture(t, false)

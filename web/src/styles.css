@@ -332,6 +332,7 @@ kbd {
 
 /* Repository rail */
 .repository-rail {
+  position: relative;
   display: flex;
   width: 316px;
   flex: 0 0 auto;
@@ -351,6 +352,13 @@ kbd {
 }
 .repository-rail--collapsed .rail-spacer {
   flex: 1;
+}
+.repository-rail--loading .rail-header,
+.repository-rail--loading.repository-rail--collapsed .rail-brand {
+  opacity: 0.42;
+}
+.repository-rail--loading.repository-rail--collapsed .blocking-loading-state__label {
+  display: none;
 }
 .rail-header {
   display: flex;
@@ -514,6 +522,44 @@ kbd {
 .rail-filter-menu > button.is-active svg {
   color: var(--accent);
 }
+.worktree-visibility-toggle {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  color: var(--accent-strong);
+  font-size: 9px;
+  font-weight: 650;
+  white-space: nowrap;
+  background: var(--accent-muted);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  border-radius: 4px;
+}
+.worktree-visibility-toggle:hover {
+  color: var(--text-1);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+.worktree-visibility-toggle.is-filtered {
+  color: var(--text-3);
+  background: transparent;
+  border-color: var(--line);
+}
+.worktree-visibility-toggle strong {
+  display: grid;
+  min-width: 17px;
+  height: 17px;
+  place-items: center;
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  background: color-mix(in srgb, currentcolor 10%, transparent);
+  border-radius: 3px;
+}
+.rail-worktree-toggle {
+  align-self: flex-start;
+  margin: 7px 8px 1px;
+}
 .rail-list {
   flex: 1;
   min-height: 0;
@@ -566,6 +612,21 @@ kbd {
   background: var(--surface-selected);
   border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
 }
+.rail-repository--nested-worktree {
+  width: calc(100% - var(--repository-depth, 1) * 14px);
+  margin-left: calc(var(--repository-depth, 1) * 14px);
+}
+.rail-repository--nested-worktree::after {
+  position: absolute;
+  top: -2px;
+  bottom: 50%;
+  left: 4px;
+  width: 7px;
+  content: "";
+  border-bottom: 1px solid var(--line-strong);
+  border-left: 1px solid var(--line-strong);
+  border-bottom-left-radius: 3px;
+}
 .rail-repository__edge {
   position: absolute;
   top: 5px;
@@ -603,6 +664,10 @@ kbd {
 .rail-repository__name svg {
   color: var(--accent);
   fill: var(--accent);
+}
+.rail-repository__name .worktree-icon {
+  flex: 0 0 auto;
+  fill: none;
 }
 .rail-repository__path {
   display: block;
@@ -880,6 +945,12 @@ kbd {
   font-size: 9px;
   white-space: nowrap;
 }
+.dashboard-result-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+}
 .repository-board {
   max-width: 1420px;
   margin: 0 auto;
@@ -917,6 +988,15 @@ kbd {
   text-align: left;
   background: transparent;
   border-bottom: 1px solid var(--line);
+}
+.repository-row > * {
+  min-width: 0;
+}
+.repository-row .pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .repository-row:last-child {
   border-bottom: 0;
@@ -1062,6 +1142,33 @@ kbd {
 .repository-row:hover .repository-row__arrow {
   opacity: 1;
   transform: none;
+}
+.repository-row--nested-worktree .repository-identity {
+  position: relative;
+  padding-left: calc(10px + var(--repository-depth, 1) * 14px);
+}
+.repository-row--nested-worktree .repository-identity::before {
+  position: absolute;
+  top: -9px;
+  bottom: 50%;
+  left: 6px;
+  width: 10px;
+  content: "";
+  border-bottom: 1px solid var(--line-strong);
+  border-left: 1px solid var(--line-strong);
+  border-bottom-left-radius: 3px;
+}
+.repository-worktree-label {
+  margin-right: 6px;
+  padding: 1px 4px;
+  color: var(--accent-strong);
+  font-family: var(--font-sans);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: var(--accent-muted);
+  border-radius: 3px;
 }
 .repository-row--loading span {
   height: 14px;
@@ -1379,6 +1486,121 @@ kbd {
 .icon-button.is-spinning svg {
   animation: spin 0.85s linear infinite;
 }
+.button-spinner {
+  display: block;
+  flex: 0 0 auto;
+  color: currentColor;
+  filter: drop-shadow(0 0 4px color-mix(in srgb, currentColor 38%, transparent));
+  animation: spin 0.72s linear infinite;
+}
+.content-loading-state {
+  display: flex;
+  min-height: 132px;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  padding: 24px;
+  color: var(--text-2);
+  background:
+    linear-gradient(
+      90deg,
+      transparent 49.8%,
+      color-mix(in srgb, var(--line) 42%, transparent) 50%,
+      transparent 50.2%
+    ),
+    color-mix(in srgb, var(--surface-0) 76%, var(--surface-1));
+  background-size: 32px 100%;
+}
+.content-loading-state__indicator {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--accent);
+  background: var(--accent-muted);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--surface-0) 65%, transparent);
+}
+.content-loading-state__copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+.content-loading-state__copy strong {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.content-loading-state__copy small {
+  max-width: min(48vw, 460px);
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.blocking-loading-state {
+  position: absolute;
+  z-index: 60;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  color: var(--text-2);
+  cursor: progress;
+  background:
+    repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--line) 24%, transparent) 0 1px,
+      transparent 1px 12px
+    ),
+    color-mix(in srgb, var(--surface-1) 94%, transparent);
+  backdrop-filter: blur(1.5px);
+}
+.blocking-loading-state__indicator {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--accent);
+  background: var(--accent-muted);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--surface-0) 68%, transparent);
+}
+.blocking-loading-state__label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.diff-loading-state {
+  height: 100%;
+}
+button[aria-busy="true"] {
+  opacity: 0.88;
+}
+button[aria-busy="true"] .button-spinner {
+  opacity: 1;
+}
+.dialog-frame > footer button[aria-busy="true"],
+.interrupted-banner button[aria-busy="true"],
+.split-commit button[aria-busy="true"],
+.history-footer button[aria-busy="true"],
+.limit-banner button[aria-busy="true"],
+.operation-active-controls button[aria-busy="true"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
 .repository-actions > button {
   display: flex;
   min-height: 30px;
@@ -1576,7 +1798,10 @@ kbd {
   background: var(--surface-1);
 }
 .change-list {
+  position: relative;
   overflow-y: auto;
+  container-name: change-list;
+  container-type: inline-size;
 }
 .change-list__toolbar {
   position: sticky;
@@ -1592,11 +1817,18 @@ kbd {
 }
 .change-list__toolbar > span {
   display: flex;
+  min-width: 0;
   flex-direction: column;
 }
+.change-list__toolbar strong {
+  white-space: nowrap;
+}
 .change-list__toolbar small {
+  overflow: hidden;
   color: var(--text-3);
   font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .change-group > header {
   display: flex;
@@ -2765,6 +2997,10 @@ kbd {
   gap: 8px;
   padding: 12px;
 }
+.commit-diff-loading-state {
+  min-height: 112px;
+  padding: 16px;
+}
 
 /* Files */
 .files-sidebar {
@@ -2871,6 +3107,9 @@ kbd {
 }
 .source-loading .skeleton:nth-child(3) {
   width: 63%;
+}
+.source-loading-state {
+  min-height: 0;
 }
 .file-tree-empty {
   margin: 0;
@@ -3279,6 +3518,9 @@ kbd {
 .repository-switcher-dialog .rail-filters {
   padding-right: 0;
   padding-left: 0;
+}
+.repository-switcher-worktree-toggle {
+  margin: 8px 0 0;
 }
 .repository-switcher-list {
   max-height: min(480px, calc(100vh - 280px));
@@ -3770,6 +4012,47 @@ kbd {
   }
 }
 
+@container change-list (max-width: 250px) {
+  .change-list__toolbar {
+    gap: 8px;
+    padding-right: 7px;
+  }
+  .change-list__toolbar .segmented-control__button {
+    width: 27px;
+    justify-content: center;
+    padding: 3px 5px;
+  }
+  .change-list__toolbar .segmented-control__button span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .change-list--loading .blocking-loading-state__label {
+    display: none;
+  }
+}
+
+@media (max-width: 1600px) {
+  .dashboard-triage {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .dashboard-filters {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+  .dashboard-result-tools {
+    grid-row: 1;
+    grid-column: 2;
+  }
+}
+
 @media (max-width: 1200px) {
   .repository-rail {
     width: 240px;
@@ -3803,6 +4086,13 @@ kbd {
   .repository-rail {
     width: 216px;
   }
+  .rail-repository--nested-worktree {
+    width: calc(100% - var(--repository-depth, 1) * 9px);
+    margin-left: calc(var(--repository-depth, 1) * 9px);
+  }
+  .rail-search kbd {
+    display: none;
+  }
   .dashboard-header {
     align-items: flex-start;
   }
@@ -3814,7 +4104,18 @@ kbd {
   }
   .repository-board__header,
   .repository-row {
-    grid-template-columns: minmax(180px, 1.4fr) minmax(135px, 1fr) minmax(145px, 1fr) 70px 88px 18px;
+    grid-template-columns:
+      minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1.1fr)
+      minmax(90px, 0.58fr);
+    gap: 10px;
+  }
+  .repository-row--nested-worktree .repository-identity {
+    padding-left: calc(8px + var(--repository-depth, 1) * 10px);
+  }
+  .repository-board__header > span:nth-child(5),
+  .repository-row .repository-activity,
+  .repository-row__arrow {
+    display: none;
   }
   .repository-identity small {
     max-width: 170px;

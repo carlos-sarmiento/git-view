@@ -1,11 +1,20 @@
 import { FileCode2, GitCommitHorizontal, History } from "lucide-react";
 import { useState } from "react";
-import { useOperationState, useRepository, useRunOperation } from "../../api/queries";
+import {
+  useOperations,
+  useOperationState,
+  useRepository,
+  useRunOperation,
+} from "../../api/queries";
 import { useUIStore } from "../../app/store";
-import { ActionError, DialogFrame, Pill, cx } from "../../design-system/primitives";
+import { ActionError, ButtonSpinner, DialogFrame, Pill, cx } from "../../design-system/primitives";
 import { ChangesWorkspace } from "../changes/ChangesWorkspace";
 import { FilesWorkspace } from "../files/FilesWorkspace";
 import { HistoryWorkspace } from "../history/HistoryWorkspace";
+import {
+  operationMatchesAction,
+  repositoryOperationsInFlight,
+} from "../operations/operationActivity";
 import { RepositoryHeader } from "./RepositoryHeader";
 
 const modes = [
@@ -18,11 +27,24 @@ export function RepositoryWorkspace({ repositoryId }: { repositoryId: string }) 
   const { data: repository } = useRepository(repositoryId);
   const { data: operationState } = useOperationState(repositoryId);
   const operation = useRunOperation(repositoryId);
+  const { data: operations = [] } = useOperations();
   const [abortDialogOpen, setAbortDialogOpen] = useState(false);
   const { workspaceMode, setWorkspaceMode } = useUIStore();
   const changeCount = repository
     ? repository.counts.staged + repository.counts.unstaged + repository.counts.untracked
     : 0;
+  const activeOperations = repositoryOperationsInFlight(operations, repositoryId);
+  const continuePending =
+    (operation.isPending && operation.variables?.operation === "operation-state/continue") ||
+    activeOperations.some((activeOperation) =>
+      operationMatchesAction(activeOperation.kind, "operation-state/continue"),
+    );
+  const abortPending =
+    (operation.isPending && operation.variables?.operation === "operation-state/abort") ||
+    activeOperations.some((activeOperation) =>
+      operationMatchesAction(activeOperation.kind, "operation-state/abort"),
+    );
+  const repositoryBusy = operation.isPending || activeOperations.length > 0;
 
   return (
     <div className="repository-workspace">
@@ -48,10 +70,12 @@ export function RepositoryWorkspace({ repositoryId }: { repositoryId: string }) 
             <button
               type="button"
               className="primary"
-              disabled={!operationState.canContinue || operation.isPending}
+              aria-busy={continuePending || undefined}
+              disabled={!operationState.canContinue || repositoryBusy}
               onClick={() => operation.mutate({ operation: "operation-state/continue" })}
             >
-              {operation.isPending ? "Queueing…" : "Continue"}
+              {continuePending && <ButtonSpinner />}
+              {continuePending ? "Continuing…" : "Continue"}
             </button>
           </div>
         </div>
@@ -95,7 +119,8 @@ export function RepositoryWorkspace({ repositoryId }: { repositoryId: string }) 
             <button
               type="button"
               className="danger"
-              disabled={!operationState?.stateToken || operation.isPending}
+              aria-busy={abortPending || undefined}
+              disabled={!operationState?.stateToken || repositoryBusy}
               onClick={() => {
                 if (!operationState?.stateToken) return;
                 operation.mutate(
@@ -107,7 +132,8 @@ export function RepositoryWorkspace({ repositoryId }: { repositoryId: string }) 
                 );
               }}
             >
-              {operation.isPending ? "Queueing…" : `Abort ${operationState?.active ?? "operation"}`}
+              {abortPending && <ButtonSpinner />}
+              {abortPending ? "Aborting…" : `Abort ${operationState?.active ?? "operation"}`}
             </button>
           </>
         }

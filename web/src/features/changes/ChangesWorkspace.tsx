@@ -2,6 +2,7 @@ import { useState, type CSSProperties } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import {
   useConfirmDiscard,
+  useOperations,
   usePreviewDiscard,
   useRepository,
   useRepositoryStatus,
@@ -9,26 +10,34 @@ import {
 } from "../../api/queries";
 import type { DiscardPreview } from "../../api/types";
 import { useSyncedPanelLayout } from "../../app/panelLayouts";
-import { DialogFrame, cx } from "../../design-system/primitives";
+import { ButtonSpinner, DialogFrame, cx } from "../../design-system/primitives";
+import { repositoryOperationsInFlight } from "../operations/operationActivity";
 import { ChangeList } from "./ChangeList";
 import { CommitPanel } from "./CommitPanel";
 import { DiffViewer } from "./DiffViewer";
 
 export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
-  const { data: status } = useRepositoryStatus(repositoryId);
+  const { data: status, isLoading: statusLoading } = useRepositoryStatus(repositoryId);
   const { data: repository } = useRepository(repositoryId);
   const operation = useRunOperation(repositoryId);
   const previewDiscard = usePreviewDiscard(repositoryId);
   const confirmDiscard = useConfirmDiscard(repositoryId);
+  const { data: operations = [] } = useOperations();
   const [discardPreview, setDiscardPreview] = useState<DiscardPreview | null>(null);
   const [commitPanelCollapsed, setCommitPanelCollapsed] = useState(true);
   const panelLayout = useSyncedPanelLayout("changes");
   const files = status?.files ?? [];
   const stagedCount = files.filter((file) => file.staged).length;
   const publishedLikely = Boolean(repository?.upstream && repository.ahead === 0);
+  const activeOperation = repositoryOperationsInFlight(operations, repositoryId)[0];
+  const repositoryBusy =
+    operation.isPending ||
+    previewDiscard.isPending ||
+    confirmDiscard.isPending ||
+    Boolean(activeOperation);
 
   const onAction = (kind: string, path?: string, scope: "files" | "folders" | "all" = "files") => {
-    if (operation.isPending || previewDiscard.isPending || confirmDiscard.isPending) return;
+    if (repositoryBusy) return;
     if (kind === "discard" && path) {
       const change = files.find((file) => file.path === path);
       const mode = change?.status === "untracked" ? "delete-untracked" : "tracked-to-index";
@@ -66,6 +75,7 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
         >
           <ChangeList
             files={files}
+            loading={statusLoading && !status}
             onAction={onAction}
             error={actionError}
             pendingAction={
@@ -73,7 +83,7 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
                 ? operation.variables?.operation
                 : previewDiscard.isPending || confirmDiscard.isPending
                   ? "discard"
-                  : null
+                  : (activeOperation?.kind ?? null)
             }
           />
         </Panel>
@@ -121,12 +131,14 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
             <button
               type="button"
               className="danger"
+              aria-busy={confirmDiscard.isPending || undefined}
               disabled={!discardPreview || confirmDiscard.isPending}
               onClick={() => {
                 if (!discardPreview) return;
                 confirmDiscard.mutate(discardPreview, { onSuccess: () => setDiscardPreview(null) });
               }}
             >
+              {confirmDiscard.isPending && <ButtonSpinner />}
               {confirmDiscard.isPending
                 ? "Queueing…"
                 : discardPreview?.mode === "delete-untracked"

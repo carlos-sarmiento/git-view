@@ -1,14 +1,17 @@
 import { useEffect } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { api } from "./client";
+import { api, normalizeOperation } from "./client";
+import type { OperationPayload } from "./client";
 import type {
   DiscardPreview,
   Exclusion,
+  GitOperation,
   RepositoryDetail,
   RepositoryMetadataPatch,
   RepositoryStatus,
   RepositorySummary,
+  ScanSummary,
 } from "./types";
 import {
   changeCountsFromFiles,
@@ -35,6 +38,8 @@ export const queryKeys = {
   scans: ["scans"] as const,
 };
 
+export const minimumRepositoryStatusRefreshIntervalMs = 60_000;
+
 export const usePublicConfig = () =>
   useQuery({ queryKey: queryKeys.publicConfig, queryFn: api.publicConfig, staleTime: 60_000 });
 export const useExclusions = () =>
@@ -46,6 +51,7 @@ export function dashboardRefreshInterval(
   now = Date.now(),
 ): number | false {
   if (configuredIntervalMs <= 0) return false;
+  const baseIntervalMs = Math.max(configuredIntervalMs, minimumRepositoryStatusRefreshIntervalMs);
   const recentlyActiveCutoff = now - 10 * 60_000;
   const needsBaseInterval =
     !repositories?.length ||
@@ -55,7 +61,7 @@ export function dashboardRefreshInterval(
         Boolean(repository.operationState) ||
         new Date(repository.lastActivity).getTime() >= recentlyActiveCutoff,
     );
-  return needsBaseInterval ? configuredIntervalMs : Math.min(configuredIntervalMs * 4, 300_000);
+  return needsBaseInterval ? baseIntervalMs : Math.min(baseIntervalMs * 4, 300_000);
 }
 
 export const useRepositories = () => {
@@ -83,7 +89,7 @@ export const useRepositoryStatus = (id: string) =>
     queryKey: queryKeys.status(id),
     queryFn: () => api.status(id),
     enabled: Boolean(id),
-    refetchInterval: 15_000,
+    refetchInterval: minimumRepositoryStatusRefreshIntervalMs,
   });
 export const useRepositoryTree = (id: string) =>
   useQuery({ queryKey: queryKeys.tree(id), queryFn: () => api.tree(id), enabled: Boolean(id) });
@@ -103,7 +109,6 @@ export const useDiff = (
     queryKey: queryKeys.diff(id, path ?? "", baseline, expanded),
     queryFn: () => api.diff(id, path ?? "", baseline, expanded),
     enabled: Boolean(id && path),
-    placeholderData: (previous) => previous,
   });
 export const useCommits = (id: string) =>
   useInfiniteQuery({
@@ -132,15 +137,27 @@ export const useBranches = (id: string) =>
     enabled: Boolean(id),
   });
 export const useOperations = () =>
-  useQuery({ queryKey: queryKeys.operations, queryFn: api.operations, refetchInterval: 5_000 });
+  useQuery({
+    queryKey: queryKeys.operations,
+    queryFn: ({ signal }) => api.operations(signal),
+    refetchInterval: 5_000,
+  });
 export const useOperationState = (id: string) =>
   useQuery({
     queryKey: queryKeys.operationState(id),
     queryFn: () => api.operationState(id),
     enabled: Boolean(id),
-    refetchInterval: 5_000,
+    refetchInterval: minimumRepositoryStatusRefreshIntervalMs,
   });
-export const useScans = () => useQuery({ queryKey: queryKeys.scans, queryFn: api.scans });
+export const useScans = () =>
+  useQuery({
+    queryKey: queryKeys.scans,
+    queryFn: api.scans,
+    refetchInterval: (query) =>
+      (query.state.data as ScanSummary[] | undefined)?.some((scan) => scan.status === "running")
+        ? 2_000
+        : false,
+  });
 
 export function repositoryResourceQueryKeys(repositoryId: string) {
   return [
@@ -157,8 +174,35 @@ export function repositoryResourceQueryKeys(repositoryId: string) {
   ];
 }
 
-function invalidateRepository(queryClient: QueryClient, repositoryId: string) {
-  void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
+function operationProgress(status: GitOperation["status"]) {
+  if (status === "queued") return 0;
+  if (status === "running") return 1;
+  return 2;
+}
+
+export function upsertOperation(current: GitOperation[] | undefined, incoming: GitOperation) {
+  const existing = current?.find((operation) => operation.id === incoming.id);
+  const operation =
+    existing && operationProgress(existing.status) >= operationProgress(incoming.status)
+      ? existing
+      : incoming;
+  return [operation, ...(current ?? []).filter((item) => item.id !== incoming.id)];
+}
+
+function upsertScan(current: ScanSummary[] | undefined, incoming: ScanSummary) {
+  const existing = current?.find((scan) => scan.id === incoming.id);
+  const scan = existing && existing.status !== "running" ? existing : incoming;
+  return [scan, ...(current ?? []).filter((item) => item.id !== incoming.id)];
+}
+
+function invalidateRepository(
+  queryClient: QueryClient,
+  repositoryId: string,
+  includeOperations = true,
+) {
+  if (includeOperations) {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
+  }
   void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
   for (const queryKey of repositoryResourceQueryKeys(repositoryId)) {
     void queryClient.invalidateQueries({ queryKey });
@@ -228,15 +272,19 @@ export function useRunOperation(repositoryId: string) {
       queryClient.setQueryData(queryKeys.repository(repositoryId), context.repository);
       queryClient.setQueryData(queryKeys.repositories, context.repositories);
     },
-    onSuccess: (_result, { operation }) => {
+    onSuccess: async (result, { operation }) => {
+      const queuedOperation = result as GitOperation;
+      await queryClient.cancelQueries({ queryKey: queryKeys.operations });
+      queryClient.setQueryData<GitOperation[]>(queryKeys.operations, (current) =>
+        upsertOperation(current, queuedOperation),
+      );
       if (!isChangeOperation(operation)) {
-        invalidateRepository(queryClient, repositoryId);
+        invalidateRepository(queryClient, repositoryId, false);
         return;
       }
       // Stage and unstage endpoints acknowledge a queued operation, not its completion.
       // Keep the optimistic working-copy state until the terminal operation event
       // invalidates it; refetching here would race the worker and restore stale data.
-      void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
       void queryClient.invalidateQueries({ queryKey: queryKeys.operationState(repositoryId) });
     },
   });
@@ -264,7 +312,14 @@ export function useConfirmDiscard(repositoryId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (preview: DiscardPreview) => api.discard(repositoryId, preview),
-    onSuccess: () => invalidateRepository(queryClient, repositoryId),
+    onSuccess: async (result) => {
+      const queuedOperation = result as GitOperation;
+      await queryClient.cancelQueries({ queryKey: queryKeys.operations });
+      queryClient.setQueryData<GitOperation[]>(queryKeys.operations, (current) =>
+        upsertOperation(current, queuedOperation),
+      );
+      invalidateRepository(queryClient, repositoryId, false);
+    },
   });
 }
 
@@ -272,7 +327,13 @@ export function useCancelOperation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (operationId: string) => api.cancelOperation(operationId),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.operations }),
+    onSuccess: async (result) => {
+      const cancelledOperation = result as GitOperation;
+      await queryClient.cancelQueries({ queryKey: queryKeys.operations });
+      queryClient.setQueryData<GitOperation[]>(queryKeys.operations, (current) =>
+        upsertOperation(current, cancelledOperation),
+      );
+    },
   });
 }
 
@@ -280,7 +341,12 @@ export function useRescan() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: api.rescan,
-    onSuccess: () => {
+    onSuccess: async (result) => {
+      const runningScan = result as ScanSummary;
+      await queryClient.cancelQueries({ queryKey: queryKeys.scans });
+      queryClient.setQueryData<ScanSummary[]>(queryKeys.scans, (current) =>
+        upsertScan(current, runningScan),
+      );
       void queryClient.invalidateQueries({ queryKey: queryKeys.scans });
       void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
     },
@@ -336,7 +402,7 @@ export function useRealtimeInvalidation() {
           repositoryId?: string;
           payload?: {
             type?: string;
-            operation?: { kind?: string; state?: string };
+            operation?: OperationPayload;
           };
         };
       } catch {
@@ -345,21 +411,30 @@ export function useRealtimeInvalidation() {
     };
     source.addEventListener("repository", (event) => {
       const repositoryId = payloadFromEvent(event)?.repositoryId;
-      if (repositoryId) invalidateRepository(queryClient, repositoryId);
+      if (repositoryId) invalidateRepository(queryClient, repositoryId, false);
       else void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
     });
     source.addEventListener("operation", (event) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
       const payload = payloadFromEvent(event);
       const repositoryId = payload?.repositoryId;
-      const operation = payload?.payload?.operation;
+      const rawOperation = payload?.payload?.operation;
+      const operation = rawOperation ? normalizeOperation(rawOperation) : undefined;
+      if (operation) {
+        void queryClient.cancelQueries({ queryKey: queryKeys.operations }).then(() => {
+          queryClient.setQueryData<GitOperation[]>(queryKeys.operations, (current) =>
+            upsertOperation(current, operation),
+          );
+        });
+      } else {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
+      }
       const isOptimisticChangeInFlight =
         Boolean(operation && isChangeOperation(operation.kind ?? "")) &&
-        (operation?.state === "queued" || operation?.state === "running");
+        (operation?.status === "queued" || operation?.status === "running");
       // A queued/running stage operation still describes the pre-operation status.
       // The terminal event is the authoritative point to reconcile or roll back.
       if (isOptimisticChangeInFlight) return;
-      if (repositoryId) invalidateRepository(queryClient, repositoryId);
+      if (repositoryId) invalidateRepository(queryClient, repositoryId, false);
     });
     source.addEventListener("scan", () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.scans });

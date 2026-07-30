@@ -8,7 +8,6 @@ import {
   GitBranch,
   GitFork,
   Home,
-  LoaderCircle,
   Pin,
   PinOff,
   Plus,
@@ -22,24 +21,40 @@ import { useMemo, useState } from "react";
 import {
   queryKeys,
   useBranches,
+  useOperations,
   useRepository,
   useRescan,
   useRunOperation,
+  useScans,
   useUpdateRepositoryMetadata,
 } from "../../api/queries";
 import { useUIStore } from "../../app/store";
 import { repositoryDisplayName } from "../../app/format";
-import { ActionError, DialogFrame, IconButton, Pill, cx } from "../../design-system/primitives";
+import {
+  ActionError,
+  BlockingLoadingState,
+  ButtonSpinner,
+  DialogFrame,
+  IconButton,
+  Pill,
+  cx,
+} from "../../design-system/primitives";
+import {
+  operationMatchesAction,
+  repositoryOperationsInFlight,
+} from "../operations/operationActivity";
 import { RepositorySwitcherDialog } from "./RepositorySwitcherDialog";
 
 export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
   const queryClient = useQueryClient();
-  const { data: repository } = useRepository(repositoryId);
-  const { data: branchData } = useBranches(repositoryId);
+  const { data: repository, isLoading: repositoryLoading } = useRepository(repositoryId);
+  const { data: branchData, isLoading: branchesLoading } = useBranches(repositoryId);
   const branches = useMemo(() => branchData?.items ?? [], [branchData?.items]);
   const operation = useRunOperation(repositoryId);
+  const { data: operations = [] } = useOperations();
   const updateMetadata = useUpdateRepositoryMetadata(repositoryId);
   const rescan = useRescan();
+  const { data: scans = [] } = useScans();
   const { selectRepository } = useUIStore();
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [pullMenuOpen, setPullMenuOpen] = useState(false);
@@ -72,14 +87,28 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
     [branchData?.remotes, branches],
   );
 
-  if (!repository) return <header className="repository-header repository-header--loading" />;
+  if (repositoryLoading || branchesLoading || !repository) {
+    return (
+      <header
+        className="repository-header repository-header--loading"
+        aria-label="Repository toolbar"
+        aria-busy="true"
+      >
+        <BlockingLoadingState label="Loading repository toolbar" />
+      </header>
+    );
+  }
 
-  const pendingAction = operation.isPending ? operation.variables?.operation : null;
+  const activeOperations = repositoryOperationsInFlight(operations, repositoryId);
+  const repositoryBusy = operation.isPending || activeOperations.length > 0;
+  const scanRunning = rescan.isPending || scans.some((scan) => scan.status === "running");
   const run = (kind: string, body?: unknown, onSuccess?: () => void) => {
-    if (operation.isPending) return;
+    if (repositoryBusy) return;
     operation.mutate({ operation: kind, body }, { onSuccess });
   };
-  const actionPending = (kind: string) => pendingAction === kind;
+  const actionPending = (kind: string) =>
+    (operation.isPending && operation.variables?.operation === kind) ||
+    activeOperations.some((activeOperation) => operationMatchesAction(activeOperation.kind, kind));
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.repository(repositoryId) });
@@ -169,6 +198,10 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                   icon={repository.pinned ? PinOff : Pin}
                   label={repository.pinned ? "Unpin repository" : "Pin repository"}
                   active={repository.pinned}
+                  pending={
+                    updateMetadata.isPending && updateMetadata.variables?.pinned !== undefined
+                  }
+                  pendingLabel={repository.pinned ? "Unpinning repository" : "Pinning repository"}
                   onClick={() => updateMetadata.mutate({ pinned: !repository.pinned })}
                 />
                 <IconButton
@@ -188,7 +221,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             type="button"
             className="branch-picker"
             title="Switch or create branch"
-            disabled={operation.isPending}
+            disabled={repositoryBusy}
             onClick={() => setBranchMenuOpen((open) => !open)}
             aria-expanded={branchMenuOpen}
           >
@@ -242,15 +275,12 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           <button
             type="button"
             aria-label={actionPending("fetch") ? "Fetching repository" : "Fetch"}
+            aria-busy={actionPending("fetch") || undefined}
             title="Fetch repository"
-            disabled={operation.isPending}
+            disabled={repositoryBusy}
             onClick={() => run("fetch")}
           >
-            {actionPending("fetch") ? (
-              <LoaderCircle className="is-spinning" size={15} />
-            ) : (
-              <ArrowDownToLine size={15} />
-            )}
+            {actionPending("fetch") ? <ButtonSpinner size={15} /> : <ArrowDownToLine size={15} />}
             <span>{actionPending("fetch") ? "Fetching…" : "Fetch"}</span>
           </button>
           <div className="split-action action-menu-anchor">
@@ -258,15 +288,12 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               type="button"
               className="split-action__primary"
               aria-label={actionPending("pull") ? "Pulling repository" : "Pull"}
+              aria-busy={actionPending("pull") || undefined}
               title="Pull repository"
-              disabled={operation.isPending}
+              disabled={repositoryBusy}
               onClick={() => run("pull", { mode: "configured" })}
             >
-              {actionPending("pull") ? (
-                <LoaderCircle className="is-spinning" size={15} />
-              ) : (
-                <RotateCw size={15} />
-              )}
+              {actionPending("pull") ? <ButtonSpinner size={15} /> : <RotateCw size={15} />}
               <span>{actionPending("pull") ? "Pulling…" : "Pull"}</span>
             </button>
             <button
@@ -274,7 +301,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               className="split-action__toggle"
               aria-label="Pull options"
               title="Pull options"
-              disabled={operation.isPending}
+              disabled={repositoryBusy}
               aria-expanded={pullMenuOpen}
               onClick={() => setPullMenuOpen((open) => !open)}
             >
@@ -284,7 +311,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               <div className="action-menu action-menu--right">
                 <button
                   type="button"
-                  disabled={operation.isPending}
+                  disabled={repositoryBusy}
                   onClick={() => {
                     run("pull", { mode: "configured" });
                     setPullMenuOpen(false);
@@ -295,7 +322,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                 </button>
                 <button
                   type="button"
-                  disabled={operation.isPending}
+                  disabled={repositoryBusy}
                   onClick={() => {
                     run("pull", { mode: "rebase" });
                     setPullMenuOpen(false);
@@ -309,13 +336,22 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           </div>
           <button
             type="button"
-            aria-label={repository.upstream ? "Push" : "Publish"}
+            aria-label={
+              actionPending("push")
+                ? "Pushing repository"
+                : actionPending("publish")
+                  ? "Publishing branch"
+                  : repository.upstream
+                    ? "Push"
+                    : "Publish"
+            }
+            aria-busy={actionPending("push") || actionPending("publish") || undefined}
             title={repository.upstream ? "Push repository" : "Publish branch"}
-            disabled={operation.isPending || (!repository.upstream && knownRemotes.length === 0)}
+            disabled={repositoryBusy || (!repository.upstream && knownRemotes.length === 0)}
             onClick={() => (repository.upstream ? run("push") : openPublishDialog())}
           >
             {actionPending("push") || actionPending("publish") ? (
-              <LoaderCircle className="is-spinning" size={15} />
+              <ButtonSpinner size={15} />
             ) : (
               <ArrowUpFromLine size={15} />
             )}
@@ -334,15 +370,12 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               type="button"
               className="split-action__primary"
               aria-label={actionPending("sync") ? "Syncing repository" : "Sync"}
+              aria-busy={actionPending("sync") || undefined}
               title="Sync repository"
-              disabled={operation.isPending}
+              disabled={repositoryBusy}
               onClick={() => run("sync", { pullMode: "configured" })}
             >
-              {actionPending("sync") ? (
-                <LoaderCircle className="is-spinning" size={15} />
-              ) : (
-                <Waypoints size={15} />
-              )}
+              {actionPending("sync") ? <ButtonSpinner size={15} /> : <Waypoints size={15} />}
               <span>{actionPending("sync") ? "Syncing…" : "Sync"}</span>
             </button>
             <button
@@ -350,7 +383,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               className="split-action__toggle"
               aria-label="Sync options"
               title="Sync options"
-              disabled={operation.isPending}
+              disabled={repositoryBusy}
               aria-expanded={syncMenuOpen}
               onClick={() => setSyncMenuOpen((open) => !open)}
             >
@@ -360,7 +393,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
               <div className="action-menu action-menu--right">
                 <button
                   type="button"
-                  disabled={operation.isPending}
+                  disabled={repositoryBusy}
                   onClick={() => {
                     run("sync", { pullMode: "configured" });
                     setSyncMenuOpen(false);
@@ -371,7 +404,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                 </button>
                 <button
                   type="button"
-                  disabled={operation.isPending}
+                  disabled={repositoryBusy}
                   onClick={() => {
                     run("sync", { pullMode: "rebase" });
                     setSyncMenuOpen(false);
@@ -387,14 +420,15 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           <IconButton
             icon={RefreshCw}
             label="Refresh repository state"
-            disabled={operation.isPending}
+            disabled={repositoryBusy}
             onClick={refresh}
           />
           <IconButton
-            icon={rescan.isPending ? LoaderCircle : ScanSearch}
-            label={rescan.isPending ? "Rescanning configured roots" : "Rescan configured roots"}
-            className={rescan.isPending ? "is-spinning" : undefined}
-            disabled={rescan.isPending || operation.isPending}
+            icon={ScanSearch}
+            label="Rescan configured roots"
+            pending={scanRunning}
+            pendingLabel="Rescanning configured roots"
+            disabled={repositoryBusy}
             onClick={() => rescan.mutate()}
           />
         </nav>
@@ -422,7 +456,8 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             <button
               type="button"
               className="primary"
-              disabled={!newBranchName.trim() || !branchSource || operation.isPending}
+              aria-busy={actionPending("branches") || undefined}
+              disabled={!newBranchName.trim() || !branchSource || repositoryBusy}
               onClick={() =>
                 run(
                   "branches",
@@ -431,7 +466,8 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                 )
               }
             >
-              {operation.isPending ? "Queueing…" : "Create branch"}
+              {actionPending("branches") && <ButtonSpinner />}
+              {actionPending("branches") ? "Creating branch…" : "Create branch"}
             </button>
           </>
         }
@@ -482,14 +518,16 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             <button
               type="button"
               className="primary"
-              disabled={!publishRemote || !repository.branch || operation.isPending}
+              aria-busy={actionPending("publish") || undefined}
+              disabled={!publishRemote || !repository.branch || repositoryBusy}
               onClick={() =>
                 run("publish", { remote: publishRemote, upstreamBranch: repository.branch }, () =>
                   setPublishDialogOpen(false),
                 )
               }
             >
-              {operation.isPending ? "Queueing…" : "Publish branch"}
+              {actionPending("publish") && <ButtonSpinner />}
+              {actionPending("publish") ? "Publishing branch…" : "Publish branch"}
             </button>
           </>
         }
@@ -532,6 +570,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
             <button
               type="button"
               className="primary"
+              aria-busy={updateMetadata.isPending || undefined}
               disabled={updateMetadata.isPending}
               onClick={() =>
                 updateMetadata.mutate(
@@ -540,6 +579,7 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
                 )
               }
             >
+              {updateMetadata.isPending && <ButtonSpinner />}
               {updateMetadata.isPending ? "Saving…" : "Save metadata"}
             </button>
           </>

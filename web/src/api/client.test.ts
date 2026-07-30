@@ -160,6 +160,19 @@ describe("live API client", () => {
     });
   });
 
+  it("passes cancellation through to the operation-history request", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ operations: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+
+    await expect(api.operations(controller.signal)).resolves.toEqual([]);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/operations?limit=30",
+      expect.objectContaining({ signal: controller.signal }),
+    );
+  });
+
   it("falls back to the operation kind when displayCommand is null", async () => {
     vi.stubGlobal(
       "fetch",

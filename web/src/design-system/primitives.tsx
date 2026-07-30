@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { LoaderCircle } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useToasts } from "./toasts";
 
@@ -14,6 +15,8 @@ interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   label: string;
   active?: boolean;
   badge?: string | number;
+  pending?: boolean;
+  pendingLabel?: string;
 }
 
 export function IconButton({
@@ -21,20 +24,78 @@ export function IconButton({
   label,
   active,
   badge,
+  pending = false,
+  pendingLabel,
   className,
+  disabled,
   ...props
 }: IconButtonProps) {
   return (
     <button
       type="button"
-      className={cx("icon-button", active && "is-active", className)}
-      aria-label={label}
-      title={label}
+      className={cx("icon-button", active && "is-active", pending && "is-pending", className)}
+      aria-label={pending ? (pendingLabel ?? label) : label}
+      aria-busy={pending || undefined}
+      title={pending ? (pendingLabel ?? label) : label}
+      disabled={disabled || pending}
       {...props}
     >
-      <Icon aria-hidden="true" size={16} strokeWidth={1.8} />
+      {pending ? (
+        <ButtonSpinner size={16} />
+      ) : (
+        <Icon aria-hidden="true" size={16} strokeWidth={1.8} />
+      )}
       {badge !== undefined && <span className="icon-button__badge">{badge}</span>}
     </button>
+  );
+}
+
+export function ButtonSpinner({ size = 14 }: { size?: number }) {
+  return (
+    <LoaderCircle className="button-spinner" size={size} strokeWidth={2.2} aria-hidden="true" />
+  );
+}
+
+export function ContentLoadingState({
+  label,
+  detail,
+  className,
+}: {
+  label: string;
+  detail?: string;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cx("content-loading-state", className)}
+      role="status"
+      aria-live="polite"
+      aria-label={label}
+    >
+      <span className="content-loading-state__indicator" aria-hidden="true">
+        <ButtonSpinner size={20} />
+      </span>
+      <span className="content-loading-state__copy">
+        <strong>{label}</strong>
+        {detail && <small>{detail}</small>}
+      </span>
+    </div>
+  );
+}
+
+export function BlockingLoadingState({ label, className }: { label: string; className?: string }) {
+  return (
+    <div
+      className={cx("blocking-loading-state", className)}
+      role="status"
+      aria-live="polite"
+      aria-label={label}
+    >
+      <span className="blocking-loading-state__indicator" aria-hidden="true">
+        <ButtonSpinner size={18} />
+      </span>
+      <strong className="blocking-loading-state__label">Loading</strong>
+    </div>
   );
 }
 
@@ -85,6 +146,7 @@ export function SegmentedControl<T extends string>({
             key={option.value}
             type="button"
             className={cx("segmented-control__button", value === option.value && "is-active")}
+            aria-label={option.label}
             aria-pressed={value === option.value}
             onClick={() => onChange(option.value)}
           >

@@ -16,6 +16,7 @@ function resetUIState() {
     },
     selectedRepositoryId: null,
     repositoryQuery: "",
+    worktreesVisible: true,
     selectedPath: null,
     selectedBaseline: "unstaged",
   });

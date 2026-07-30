@@ -2,10 +2,17 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../../api/client";
+import { mockPublicConfig } from "../../api/mock";
 import type { AttentionFilter } from "../../api/types";
-import { RepositoryRailFilters, RepositoryUpdateAge } from "./RepositoryRail";
+import { useUIStore } from "../../app/store";
+import { renderWithClient } from "../../test/render";
+import { RepositoryRail, RepositoryRailFilters, RepositoryUpdateAge } from "./RepositoryRail";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 function FilterHarness({ initialValue = "all" }: { initialValue?: AttentionFilter }) {
   const [value, setValue] = useState<AttentionFilter>(initialValue);
@@ -94,5 +101,42 @@ describe("RepositoryUpdateAge", () => {
     expect(screen.getByText("20s ago")).toBeInTheDocument();
     act(() => vi.advanceTimersByTime(40_000));
     expect(screen.getByText("1m ago")).toBeInTheDocument();
+  });
+});
+
+describe("RepositoryRail worktree organization", () => {
+  it("blocks the full rail while repositories load", () => {
+    useUIStore.setState({ railCollapsed: false });
+    vi.spyOn(api, "publicConfig").mockResolvedValue(mockPublicConfig);
+    vi.spyOn(api, "repositories").mockReturnValue(new Promise(() => {}));
+    renderWithClient(<RepositoryRail />);
+
+    const rail = screen.getByRole("complementary", { name: "Repository navigation" });
+    expect(rail).toHaveAttribute("aria-busy", "true");
+    const loading = within(rail).getByRole("status", { name: "Loading repositories" });
+    expect(loading).toHaveTextContent("Loading");
+    expect(loading.querySelector(".button-spinner")).toBeInTheDocument();
+    expect(within(rail).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("keeps a linked worktree beneath its main repository and shares the visibility filter", async () => {
+    const user = userEvent.setup();
+    useUIStore.setState({
+      repositoryQuery: "",
+      attentionFilter: "all",
+      railCollapsed: false,
+      worktreesVisible: true,
+    });
+    renderWithClient(<RepositoryRail />);
+
+    const worktree = await screen.findByRole("button", { name: /console-performance/i });
+    const main = screen
+      .getByText("orchard", { selector: ".rail-repository__name" })
+      .closest("button")!;
+    expect(worktree).toHaveClass("rail-repository--nested-worktree");
+    expect(main.compareDocumentPosition(worktree) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Hide linked worktrees" }));
+    expect(screen.queryByRole("button", { name: /console-performance/i })).not.toBeInTheDocument();
   });
 });

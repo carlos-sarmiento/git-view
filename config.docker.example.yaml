@@ -9,7 +9,7 @@ repository_roots:
 exclusions: []
 
 full_scan_interval: "15m"
-dashboard_status_refresh_interval: "30s"
+dashboard_status_refresh_interval: "1m"
 active_repository_refresh_debounce: "250ms"
 git_operation_timeout: "5m"
 maximum_diff_bytes: 4194304

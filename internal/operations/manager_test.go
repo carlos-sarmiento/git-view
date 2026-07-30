@@ -47,6 +47,112 @@ func TestManagerCapturesSnapshotsForSuccessAndFailure(t *testing.T) {
 	}
 }
 
+func TestManagerPublishesImmediateFailureTransitionsInOrder(t *testing.T) {
+	manager := NewManager()
+	defer manager.Close()
+	events, unsubscribe := manager.Subscribe(8)
+	defer unsubscribe()
+
+	record, err := manager.Enqueue(Request{
+		RepositoryID: "repo", CommonGitDir: "/git/common", Kind: "stage",
+		Run: func(context.Context) (Result, error) {
+			return Result{ExitCode: 128, Stderr: "index.lock exists"}, errors.New("failed")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []struct {
+		typeName string
+		state    State
+	}{
+		{typeName: "operation.queued", state: StateQueued},
+		{typeName: "operation.running", state: StateRunning},
+		{typeName: "operation.failed", state: StateFailed},
+	}
+	for _, expected := range want {
+		select {
+		case event := <-events:
+			if event.Type != expected.typeName || event.Operation.ID != record.ID || event.Operation.State != expected.state {
+				t.Fatalf("operation event = %+v, want type=%s id=%s state=%s", event, expected.typeName, record.ID, expected.state)
+			}
+			if expected.state == StateFailed && (event.Operation.CompletedAt == nil || event.Operation.Cancellable) {
+				t.Fatalf("terminal operation event = %+v", event.Operation)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for %s", expected.typeName)
+		}
+	}
+}
+
+func TestManagerRecordsTerminalTransitionBeforePublishing(t *testing.T) {
+	manager := NewManager()
+	defer manager.Close()
+	events, unsubscribe := manager.Subscribe(8)
+	defer unsubscribe()
+
+	terminalHookStarted := make(chan struct{})
+	releaseTerminalHook := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseTerminalHook:
+		default:
+			close(releaseTerminalHook)
+		}
+	}()
+	manager.SetRecordHook(func(record Record) {
+		if record.State != StateFailed {
+			return
+		}
+		close(terminalHookStarted)
+		<-releaseTerminalHook
+	})
+
+	_, err := manager.Enqueue(Request{
+		RepositoryID: "repo", CommonGitDir: "/git/common", Kind: "stage",
+		Run: func(context.Context) (Result, error) {
+			return Result{ExitCode: 128}, errors.New("failed")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, wantType := range []string{"operation.queued", "operation.running"} {
+		select {
+		case event := <-events:
+			if event.Type != wantType {
+				t.Fatalf("operation event type = %q, want %q", event.Type, wantType)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for %s", wantType)
+		}
+	}
+
+	select {
+	case <-terminalHookStarted:
+	case <-time.After(time.Second):
+		t.Fatal("terminal record hook was not called")
+	}
+	select {
+	case event := <-events:
+		close(releaseTerminalHook)
+		t.Fatalf("terminal event was published before its record hook completed: %+v", event)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseTerminalHook)
+	select {
+	case event := <-events:
+		if event.Type != "operation.failed" || event.Operation.State != StateFailed {
+			t.Fatalf("terminal operation event = %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("terminal event was not published after its record hook completed")
+	}
+}
+
 func TestManagerExposesCancellableByState(t *testing.T) {
 	manager := NewManager()
 	defer manager.Close()

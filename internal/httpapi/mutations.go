@@ -226,7 +226,7 @@ func (s *Server) operationState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	status, err := s.Git.Status(r.Context(), repo)
+	status, err := s.cachedRepositoryStatus(r.Context(), repo)
 	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, err)
 		return

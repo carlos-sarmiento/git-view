@@ -13,7 +13,7 @@ import { useCancelOperation, useOperations, useRepositories } from "../../api/qu
 import type { OperationStateSnapshot } from "../../api/types";
 import { relativeTime } from "../../app/format";
 import { useUIStore } from "../../app/store";
-import { ActionError, Pill, StatusPip, cx } from "../../design-system/primitives";
+import { ActionError, ButtonSpinner, Pill, StatusPip, cx } from "../../design-system/primitives";
 import { operationFollowUpCopy } from "./operationCopy";
 
 const operationIcon = {
@@ -151,6 +151,8 @@ export function OperationDrawer() {
           {operations.map((operation) => {
             const Icon = operationIcon[operation.status];
             const followUpCopy = operationFollowUpCopy(operation);
+            const cancelling =
+              cancelOperation.isPending && cancelOperation.variables === operation.id;
             return (
               <details
                 className={cx("operation-row", `is-${operation.status}`)}
@@ -202,10 +204,12 @@ export function OperationDrawer() {
                     </span>
                     <button
                       type="button"
+                      aria-busy={cancelling || undefined}
                       disabled={cancelOperation.isPending || operation.cancellable === false}
                       onClick={() => cancelOperation.mutate(operation.id)}
                     >
-                      {cancelOperation.isPending ? "Cancelling…" : "Cancel operation"}
+                      {cancelling && <ButtonSpinner />}
+                      {cancelling ? "Cancelling…" : "Cancel operation"}
                     </button>
                   </div>
                 )}

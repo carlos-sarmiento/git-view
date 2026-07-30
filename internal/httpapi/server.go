@@ -44,9 +44,29 @@ type Server struct {
 	watchMu              sync.Mutex
 	watched              map[string]string
 	watchHealth          map[string]bool
+	invalidationMu       sync.Mutex
+	lastInvalidation     map[string]time.Time
+	statusMu             sync.Mutex
+	statusCache          map[string]repositoryStatusCacheEntry
+	statusInFlight       map[string]*repositoryStatusCall
+	statusReader         func(context.Context, repository.Repository) (gitservice.Status, error)
 	watchCtx             context.Context
 	watchCancel          context.CancelFunc
 	operationUnsubscribe func()
+}
+
+const repositoryStatusCacheTTL = time.Minute
+
+type repositoryStatusCacheEntry struct {
+	status    gitservice.Status
+	refreshed time.Time
+}
+
+type repositoryStatusCall struct {
+	done        chan struct{}
+	status      gitservice.Status
+	err         error
+	invalidated bool
 }
 
 type scanRecord struct {
@@ -118,8 +138,12 @@ func New(config config.Config, database *store.Store, scanner discovery.Scanner,
 		Config: config, Store: database, Scanner: scanner, Git: git, Operations: operationManager,
 		Events: NewBroker(), Poller: watcher.NewPoller(pollInterval), Version: version,
 		scans: make(map[string]*scanRecord), watched: make(map[string]string), watchHealth: make(map[string]bool),
-		watchCtx: watchCtx, watchCancel: watchCancel,
+		lastInvalidation: make(map[string]time.Time),
+		statusCache:      make(map[string]repositoryStatusCacheEntry),
+		statusInFlight:   make(map[string]*repositoryStatusCall),
+		watchCtx:         watchCtx, watchCancel: watchCancel,
 	}
+	server.statusReader = server.Git.Status
 	server.restoreScans(context.Background())
 	if config.OperationLogRetention > 0 && database != nil {
 		if _, err := database.DeleteOperationsBefore(context.Background(), time.Now().Add(-config.OperationLogRetention)); err != nil {
@@ -131,6 +155,7 @@ func New(config config.Config, database *store.Store, scanner discovery.Scanner,
 		server.operationUnsubscribe = unsubscribe
 		go func() {
 			for event := range channel {
+				server.invalidateRepositoryStatus(event.Operation.RepositoryID)
 				server.Events.Publish("operation", event.Operation.RepositoryID, event)
 			}
 		}()
@@ -747,6 +772,8 @@ func (s *Server) listRepositories(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, err)
 		return
 	}
+	worktrees := repositoryWorktreeRelationships(stored)
+	submodules := repositorySubmoduleRelationships(stored)
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
 	filtered := make([]repository.RepositorySummary, 0, len(stored))
 	for _, summary := range stored {
@@ -758,9 +785,9 @@ func (s *Server) listRepositories(w http.ResponseWriter, r *http.Request) {
 	items := parallelRepositorySummaries(r.Context(), filtered, 8, func(ctx context.Context, summary repository.RepositorySummary) map[string]any {
 		latest, ok := latestOperations[summary.Repository.ID]
 		if !ok {
-			return s.repositorySummary(ctx, summary, nil)
+			return s.repositorySummary(ctx, summary, nil, worktrees[summary.Repository.ID], submodules[summary.Repository.ID])
 		}
-		return s.repositorySummary(ctx, summary, &latest)
+		return s.repositorySummary(ctx, summary, &latest, worktrees[summary.Repository.ID], submodules[summary.Repository.ID])
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"repositories": items})
 }
@@ -786,7 +813,18 @@ func (s *Server) getRepository(w http.ResponseWriter, r *http.Request) {
 	if hasLatest {
 		latestPointer = &latest
 	}
-	response := s.repositorySummary(r.Context(), summary, latestPointer)
+	repositories, err := s.Store.ListRepositories(r.Context(), true)
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err)
+		return
+	}
+	response := s.repositorySummary(
+		r.Context(),
+		summary,
+		latestPointer,
+		repositoryWorktreeRelationships(repositories)[summary.Repository.ID],
+		repositorySubmoduleRelationships(repositories)[summary.Repository.ID],
+	)
 	response["filesystemPath"] = summary.Repository.WorktreePath
 	response["gitDirectory"] = summary.Repository.GitDir
 	response["commonGitDirectory"] = summary.Repository.CommonGitDir
@@ -845,7 +883,7 @@ func (s *Server) repositoryStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	status, err := s.Git.Status(r.Context(), repo)
+	status, err := s.cachedRepositoryStatus(r.Context(), repo)
 	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, err)
 		return
@@ -1008,7 +1046,91 @@ func (s *Server) runSimpleOperation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, record)
 }
 
-func (s *Server) repositorySummary(ctx context.Context, stored repository.RepositorySummary, latestOperation *store.OperationSummary) map[string]any {
+type repositoryWorktreeRelationship struct {
+	IsLinked         bool   `json:"isLinked"`
+	MainRepositoryID string `json:"mainRepositoryId,omitempty"`
+}
+
+type repositorySubmoduleRelationship struct {
+	IsSubmodule        bool   `json:"isSubmodule"`
+	ParentRepositoryID string `json:"parentRepositoryId,omitempty"`
+}
+
+func repositoryWorktreeRelationships(repositories []repository.RepositorySummary) map[string]repositoryWorktreeRelationship {
+	mainByCommonGitDir := make(map[string]string, len(repositories))
+	for _, summary := range repositories {
+		repo := summary.Repository
+		if repo.GitDir == repo.CommonGitDir {
+			mainByCommonGitDir[repo.CommonGitDir] = repo.ID
+		}
+	}
+
+	relationships := make(map[string]repositoryWorktreeRelationship, len(repositories))
+	for _, summary := range repositories {
+		repo := summary.Repository
+		relationship := repositoryWorktreeRelationship{IsLinked: repo.GitDir != repo.CommonGitDir}
+		if relationship.IsLinked {
+			relationship.MainRepositoryID = mainByCommonGitDir[repo.CommonGitDir]
+		}
+		relationships[repo.ID] = relationship
+	}
+	return relationships
+}
+
+func repositorySubmoduleRelationships(repositories []repository.RepositorySummary) map[string]repositorySubmoduleRelationship {
+	relationships := make(map[string]repositorySubmoduleRelationship, len(repositories))
+	for _, summary := range repositories {
+		relationships[summary.Repository.ID] = repositorySubmoduleRelationship{}
+	}
+
+	for _, childSummary := range repositories {
+		child := childSummary.Repository
+		// A linked worktree of a submodule still belongs beneath its main
+		// worktree. Treating its Git directory as another submodule checkout
+		// would skip that more useful and authoritative relationship.
+		if child.GitDir != child.CommonGitDir {
+			continue
+		}
+
+		bestParentID := ""
+		bestModulesPathLength := -1
+		for _, parentSummary := range repositories {
+			parent := parentSummary.Repository
+			if parent.ID == child.ID {
+				continue
+			}
+			modulesPath := filepath.Join(parent.GitDir, "modules")
+			if !pathIsWithin(child.GitDir, modulesPath) || len(modulesPath) <= bestModulesPathLength {
+				continue
+			}
+			bestParentID = parent.ID
+			bestModulesPathLength = len(modulesPath)
+		}
+		if bestParentID != "" {
+			relationships[child.ID] = repositorySubmoduleRelationship{
+				IsSubmodule:        true,
+				ParentRepositoryID: bestParentID,
+			}
+		}
+	}
+	return relationships
+}
+
+func pathIsWithin(path, parent string) bool {
+	relative, err := filepath.Rel(parent, path)
+	if err != nil || relative == "." || relative == ".." {
+		return false
+	}
+	return !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+}
+
+func (s *Server) repositorySummary(
+	ctx context.Context,
+	stored repository.RepositorySummary,
+	latestOperation *store.OperationSummary,
+	worktree repositoryWorktreeRelationship,
+	submodule repositorySubmoduleRelationship,
+) map[string]any {
 	repo := stored.Repository
 	name := repo.DisplayName
 	if repo.Alias != "" {
@@ -1023,12 +1145,14 @@ func (s *Server) repositorySummary(ctx context.Context, stored repository.Reposi
 		"branch": nil, "ahead": 0, "behind": 0, "health": "clean",
 		"counts":         map[string]int{"staged": 0, "unstaged": 0, "untracked": 0, "conflicted": 0},
 		"operationState": nil, "lastOperation": latestOperation, "lastActivity": repo.LastSeenAt, "stale": repo.Stale,
+		"worktree":  worktree,
+		"submodule": submodule,
 	}
 	if repo.Stale {
 		response["health"] = "stale"
 		return response
 	}
-	status, err := s.Git.Status(ctx, repo)
+	status, err := s.cachedRepositoryStatus(ctx, repo)
 	if err != nil {
 		response["health"] = "attention"
 		return response
@@ -1117,7 +1241,7 @@ func (s *Server) watchRepository(repo repository.Repository) {
 	s.watchMu.Unlock()
 	if err := s.Poller.WatchShared(s.watchCtx, repo.ID, repo.WorktreePath, repo.GitDir, repo.CommonGitDir, func(invalidation watcher.Invalidation) {
 		s.watchMu.Lock()
-		s.watchHealth[repo.ID] = invalidation.Reason != "poll_error"
+		s.watchHealth[repo.ID] = invalidation.Reason != "poll_error" && invalidation.Reason != "watch_error"
 		s.watchMu.Unlock()
 		s.publishRepositoryInvalidation(repo, invalidation)
 	}); err != nil {
@@ -1130,6 +1254,10 @@ func (s *Server) watchRepository(repo repository.Repository) {
 }
 
 func (s *Server) publishRepositoryInvalidation(source repository.Repository, invalidation watcher.Invalidation) {
+	s.invalidateRepositoryStatus(source.ID)
+	if s.coalesceRepositoryInvalidation(source.CommonGitDir, time.Now()) {
+		return
+	}
 	payload := map[string]any{"reason": invalidation.Reason, "at": invalidation.At}
 	repositories, err := s.Store.ListRepositories(context.Background(), false)
 	if err != nil {
@@ -1142,12 +1270,99 @@ func (s *Server) publishRepositoryInvalidation(source repository.Repository, inv
 		if summary.Repository.CommonGitDir != source.CommonGitDir {
 			continue
 		}
+		s.invalidateRepositoryStatus(summary.Repository.ID)
 		s.Events.Publish("repository", summary.Repository.ID, payload)
 		published = true
 	}
 	if !published {
 		s.Events.Publish("repository", source.ID, payload)
 	}
+}
+
+func (s *Server) cachedRepositoryStatus(ctx context.Context, repo repository.Repository) (gitservice.Status, error) {
+	for {
+		now := time.Now()
+		s.statusMu.Lock()
+		if cached, ok := s.statusCache[repo.ID]; ok && now.Sub(cached.refreshed) < repositoryStatusCacheTTL {
+			s.statusMu.Unlock()
+			return cached.status, nil
+		}
+		if call := s.statusInFlight[repo.ID]; call != nil {
+			done := call.done
+			s.statusMu.Unlock()
+			select {
+			case <-ctx.Done():
+				return gitservice.Status{}, ctx.Err()
+			case <-done:
+			}
+			s.statusMu.Lock()
+			status, err, invalidated := call.status, call.err, call.invalidated
+			s.statusMu.Unlock()
+			if invalidated {
+				continue
+			}
+			return status, err
+		}
+
+		call := &repositoryStatusCall{done: make(chan struct{})}
+		if s.statusInFlight == nil {
+			s.statusInFlight = make(map[string]*repositoryStatusCall)
+		}
+		s.statusInFlight[repo.ID] = call
+		reader := s.statusReader
+		if reader == nil {
+			reader = s.Git.Status
+		}
+		s.statusMu.Unlock()
+
+		status, err := reader(ctx, repo)
+		s.statusMu.Lock()
+		call.status = status
+		call.err = err
+		if err == nil && !call.invalidated {
+			if s.statusCache == nil {
+				s.statusCache = make(map[string]repositoryStatusCacheEntry)
+			}
+			s.statusCache[repo.ID] = repositoryStatusCacheEntry{status: status, refreshed: time.Now()}
+		}
+		delete(s.statusInFlight, repo.ID)
+		close(call.done)
+		s.statusMu.Unlock()
+		return status, err
+	}
+}
+
+func (s *Server) invalidateRepositoryStatus(repositoryID string) {
+	if repositoryID == "" {
+		return
+	}
+	s.statusMu.Lock()
+	delete(s.statusCache, repositoryID)
+	if call := s.statusInFlight[repositoryID]; call != nil {
+		call.invalidated = true
+	}
+	s.statusMu.Unlock()
+}
+
+func (s *Server) coalesceRepositoryInvalidation(commonGitDir string, now time.Time) bool {
+	window := s.Config.ActiveRepositoryRefreshDebounce
+	if window < 100*time.Millisecond {
+		window = 100 * time.Millisecond
+	}
+	if window > time.Second {
+		window = time.Second
+	}
+	key := filepath.Clean(commonGitDir)
+	s.invalidationMu.Lock()
+	defer s.invalidationMu.Unlock()
+	if s.lastInvalidation == nil {
+		s.lastInvalidation = make(map[string]time.Time)
+	}
+	if last := s.lastInvalidation[key]; !last.IsZero() && now.Sub(last) < window {
+		return true
+	}
+	s.lastInvalidation[key] = now
+	return false
 }
 
 func (s *Server) boundedDiff(diff gitservice.Diff) gitservice.Diff {
