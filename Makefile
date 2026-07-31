@@ -7,7 +7,7 @@ DIST_DIR ?= dist
 VERSION := $(shell tr -d '[:space:]' < VERSION)
 GO_LDFLAGS ?= -s -w -buildid=
 
-.PHONY: dev web-install version-check format lint test check build e2e package container-build container-smoke
+.PHONY: dev web-install version-check version-bump format lint test check build e2e package container-build container-smoke
 
 dev:
 	CONFIG="$(CONFIG)" GO="$(GO)" BUN="$(BUN)" ./scripts/dev.sh
@@ -17,6 +17,9 @@ web-install:
 
 version-check:
 	./scripts/check-version.sh
+
+version-bump:
+	./scripts/bump-version.sh
 
 format:
 	$(GO) fmt ./...

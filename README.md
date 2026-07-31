@@ -149,8 +149,12 @@ Run the main validation gate:
 make check
 ```
 
-`VERSION` is the canonical release version. `make check` verifies that it
-matches both `web/package.json` and the OpenAPI document.
+`VERSION` is the canonical release version, a dated `YYYY.MM.DD[.N]` string: the
+first release of a day has no suffix and each later release that day increments
+`.1`, `.2`, and so on (tags are `v<version>`). `make version-bump` computes the
+next one from today's date and the published tags, writing it across `VERSION`,
+`web/package.json`, and the OpenAPI document. `make check` verifies those three
+stay in sync.
 
 ## Production build
 
