@@ -171,6 +171,63 @@ func TestHistoryClassifiesIncomingAndOutgoingCommits(t *testing.T) {
 	}
 }
 
+func TestClassifyHistoryReusesCacheAcrossPages(t *testing.T) {
+	git := requireFixtureGit(t)
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	local := filepath.Join(root, "local")
+	other := filepath.Join(root, "other")
+	runFixtureGit(t, git, root, "init", "--bare", remote)
+	runFixtureGit(t, git, root, "clone", remote, local)
+	configureFixtureRepo(t, git, local)
+	runFixtureGit(t, git, local, "switch", "-c", "main")
+	writeFixtureFile(t, local, "base.txt", "base\n")
+	runFixtureGit(t, git, local, "add", "--", "base.txt")
+	runFixtureGit(t, git, local, "commit", "-m", "base")
+	runFixtureGit(t, git, local, "push", "-u", "origin", "main")
+	runFixtureGit(t, git, root, "clone", "--branch", "main", remote, other)
+	configureFixtureRepo(t, git, other)
+	writeFixtureFile(t, local, "local.txt", "outgoing\n")
+	runFixtureGit(t, git, local, "add", "--", "local.txt")
+	runFixtureGit(t, git, local, "commit", "-m", "outgoing")
+	outgoing := strings.TrimSpace(runFixtureGit(t, git, local, "rev-parse", "HEAD"))
+	writeFixtureFile(t, other, "remote.txt", "incoming\n")
+	runFixtureGit(t, git, other, "add", "--", "remote.txt")
+	runFixtureGit(t, git, other, "commit", "-m", "incoming")
+	incoming := strings.TrimSpace(runFixtureGit(t, git, other, "rev-parse", "HEAD"))
+	runFixtureGit(t, git, other, "push", "origin", "main")
+	runFixtureGit(t, git, local, "fetch", "origin")
+
+	fixture := serviceFixtureForPath(t, git, local)
+	fixture.service.Classification = NewClassificationCache(8)
+	current := strings.TrimSpace(runFixtureGit(t, git, local, "rev-parse", "HEAD"))
+	upstream := strings.TrimSpace(runFixtureGit(t, git, local, "rev-parse", "origin/main"))
+
+	// First pass runs rev-list and caches the relationship map.
+	commits := []Commit{{SHA: outgoing}, {SHA: incoming}}
+	if err := fixture.service.classifyHistory(context.Background(), fixture.repo, commits, current, upstream); err != nil {
+		t.Fatal(err)
+	}
+	if commits[0].State != "outgoing" || commits[1].State != "incoming" {
+		t.Fatalf("first pass classification: %+v", commits)
+	}
+
+	// Poison the cache; a second pass that read git would reclassify correctly,
+	// but a cache hit yields the swapped sentinel, proving rev-list was skipped.
+	key := fixture.repo.ID + "\x00" + current + "\x00" + upstream
+	if _, ok := fixture.service.Classification.get(key); !ok {
+		t.Fatal("expected classification to be cached after the first pass")
+	}
+	fixture.service.Classification.put(key, map[string]string{outgoing: "incoming", incoming: "outgoing"})
+	second := []Commit{{SHA: outgoing}, {SHA: incoming}}
+	if err := fixture.service.classifyHistory(context.Background(), fixture.repo, second, current, upstream); err != nil {
+		t.Fatal(err)
+	}
+	if second[0].State != "incoming" || second[1].State != "outgoing" {
+		t.Fatalf("second pass did not reuse the cache: %+v", second)
+	}
+}
+
 func TestHistoryClassifiesSlashedLocalBranchAsLocal(t *testing.T) {
 	fixture := newServiceFixture(t)
 	fixture.git("branch", "feature/x")

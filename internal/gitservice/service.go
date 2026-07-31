@@ -28,6 +28,10 @@ type Service struct {
 	MaximumDiffBytes int64
 	MaximumDiffLines int
 	MaximumFileBytes int64
+	// Classification memoizes history ahead/behind classification across pages.
+	// Nil disables caching (each page recomputes), which is the default for a
+	// zero-value Service.
+	Classification *ClassificationCache
 }
 
 type Status struct {
@@ -271,7 +275,7 @@ func (s Service) FileWithOptions(ctx context.Context, repo repository.Repository
 		}
 		return s.gitBlobFile(ctx, repo, path, revision+":"+path)
 	default:
-		return FileContent{}, errors.New("file source must be working-tree, index, or revision")
+		return FileContent{}, invalidArgumentf("file source must be working-tree, index, or revision")
 	}
 }
 
@@ -285,7 +289,7 @@ func (s Service) workingTreeFile(repo repository.Repository, path string) (FileC
 		return FileContent{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return FileContent{}, errors.New("requested path is not a regular file")
+		return FileContent{}, invalidArgumentf("requested path is not a regular file")
 	}
 	limit := s.MaximumFileBytes
 	if limit <= 0 {
@@ -404,7 +408,7 @@ func (s Service) DiffWithOptions(ctx context.Context, repo repository.Repository
 		args = append(args, "--cached")
 	case "unstaged":
 	default:
-		return Diff{}, errors.New("baseline must be staged or unstaged")
+		return Diff{}, invalidArgumentf("baseline must be staged or unstaged")
 	}
 	args = append(args, "--", path)
 	runner := s.Runner
@@ -603,11 +607,11 @@ func (s Service) snapshotter(repo repository.Repository) func(context.Context) (
 
 func validatePath(path string) (string, error) {
 	if path == "" || filepath.IsAbs(path) || strings.IndexByte(path, 0) >= 0 {
-		return "", errors.New("a non-empty relative path is required")
+		return "", invalidArgumentf("a non-empty relative path is required")
 	}
 	cleaned := filepath.ToSlash(filepath.Clean(filepath.FromSlash(path)))
 	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", errors.New("path escapes repository")
+		return "", invalidArgumentf("path escapes repository")
 	}
 	return cleaned, nil
 }

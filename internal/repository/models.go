@@ -125,7 +125,12 @@ type OperationState struct {
 	AbortAvailable bool          `json:"abortAvailable"`
 	CurrentStep    int           `json:"currentStep,omitempty"`
 	TotalSteps     int           `json:"totalSteps,omitempty"`
-	HeadOID        string        `json:"headOid,omitempty"`
+	// HeadOID is the primary operation head (the first MERGE_HEAD for a merge,
+	// REBASE_HEAD for a rebase, etc.). MergeHeads carries every head of an
+	// octopus merge (one OID per MERGE_HEAD line); it is empty for non-merge and
+	// two-parent merge operations that already fit in HeadOID.
+	HeadOID    string   `json:"headOid,omitempty"`
+	MergeHeads []string `json:"mergeHeads,omitempty"`
 }
 
 type AttentionState string

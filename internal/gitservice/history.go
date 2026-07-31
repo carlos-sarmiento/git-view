@@ -70,7 +70,7 @@ func (s Service) History(ctx context.Context, repo repository.Repository, option
 		pageSize = 100
 	}
 	if pageSize > 200 {
-		return HistoryPage{}, errors.New("history page size cannot exceed 200")
+		return HistoryPage{}, invalidArgumentf("history page size cannot exceed 200")
 	}
 	status, err := s.Reader.Status(ctx, repo)
 	if err != nil {
@@ -84,10 +84,10 @@ func (s Service) History(ctx context.Context, repo repository.Repository, option
 	if options.Cursor != "" {
 		cursor, err = decodeHistoryCursor(options.Cursor)
 		if err != nil {
-			return HistoryPage{}, err
+			return HistoryPage{}, fmt.Errorf("%w: %w", err, ErrInvalidArgument)
 		}
 		if options.Branch != "" && options.Branch != cursor.Branch {
-			return HistoryPage{}, errors.New("history cursor does not match the requested branch")
+			return HistoryPage{}, invalidArgumentf("history cursor does not match the requested branch")
 		}
 	} else {
 		cursor, err = s.initialHistoryCursor(ctx, repo, status.Branch, options.Branch)
@@ -118,10 +118,8 @@ func (s Service) History(ctx context.Context, repo repository.Repository, option
 	for index := range items {
 		items[index].Lane, frontier = assignCommitLane(frontier, items[index].SHA, items[index].Parents)
 	}
-	// Classification is recomputed for each page rather than cached across pages
-	// (the service is stateless per request and the cursor is client-supplied).
-	// For normal divergence the single rev-list below is cheap; a persistent
-	// cache keyed by current/upstream OIDs would be the next optimization.
+	// classifyHistory reuses a per-(current,upstream) cache across pages, so
+	// paging does not recompute the full symmetric difference each time.
 	if cursor.CurrentOID != "" && cursor.UpstreamOID != "" && cursor.CurrentOID != cursor.UpstreamOID {
 		if err := s.classifyHistory(ctx, repo, items, cursor.CurrentOID, cursor.UpstreamOID); err != nil {
 			return HistoryPage{}, err
@@ -274,6 +272,14 @@ func uniqueOIDs(oids []string) []string {
 }
 
 func (s Service) classifyHistory(ctx context.Context, repo repository.Repository, commits []Commit, currentOID, upstreamOID string) error {
+	// The relationship map is identical for every page of one traversal, so a
+	// cache keyed by the (immutable) repository + current + upstream OIDs lets
+	// later pages skip the rev-list entirely.
+	cacheKey := repo.ID + "\x00" + currentOID + "\x00" + upstreamOID
+	if relationships, ok := s.Classification.get(cacheKey); ok {
+		applyRelationships(commits, relationships)
+		return nil
+	}
 	result, err := s.Runner.Run(ctx, gitexec.Request{
 		Category: gitexec.Category("history"), Repository: repo.ID, Dir: repo.WorktreePath,
 		Args: []string{"rev-list", "--left-right", currentOID + "..." + upstreamOID},
@@ -282,6 +288,8 @@ func (s Service) classifyHistory(ctx context.Context, repo repository.Repository
 		return err
 	}
 	if result.StdoutTruncated {
+		// The membership fallback is bounded per page and cannot be cached as a
+		// complete relationship map, so leave the cache untouched here.
 		return s.classifyVisibleHistoryByAncestry(ctx, repo, commits, currentOID, upstreamOID)
 	}
 	relationships := make(map[string]string)
@@ -296,10 +304,15 @@ func (s Service) classifyHistory(ctx context.Context, repo repository.Repository
 			relationships[line[1:]] = "incoming"
 		}
 	}
+	s.Classification.put(cacheKey, relationships)
+	applyRelationships(commits, relationships)
+	return nil
+}
+
+func applyRelationships(commits []Commit, relationships map[string]string) {
 	for index := range commits {
 		commits[index].State = relationships[commits[index].SHA]
 	}
-	return nil
 }
 
 // classifyVisibleHistoryByAncestry bounds the work when the full
@@ -423,7 +436,7 @@ func (s Service) CommitDiff(ctx context.Context, repo repository.Repository, sha
 
 func (s Service) requireCommit(ctx context.Context, repo repository.Repository, sha string) (string, error) {
 	if !fullObjectID.MatchString(sha) {
-		return "", errors.New("a full hexadecimal commit object ID is required")
+		return "", invalidArgumentf("a full hexadecimal commit object ID is required")
 	}
 	sha = strings.ToLower(sha)
 	result, err := s.Runner.Run(ctx, gitexec.Request{
@@ -431,7 +444,9 @@ func (s Service) requireCommit(ctx context.Context, repo repository.Repository, 
 		Args: []string{"rev-parse", "--verify", "--end-of-options", sha + "^{commit}"},
 	})
 	if err != nil {
-		return "", fmt.Errorf("commit %s does not exist: %w", sha, err)
+		// A caller-supplied sha/revision that git cannot resolve is bad input,
+		// not an internal failure.
+		return "", fmt.Errorf("commit %s does not exist: %w", sha, ErrInvalidArgument)
 	}
 	resolved := strings.TrimSpace(string(result.Stdout))
 	if !fullObjectID.MatchString(resolved) {

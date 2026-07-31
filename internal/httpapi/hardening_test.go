@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/carlos-sarmiento/git-view/internal/gitservice"
 	"github.com/carlos-sarmiento/git-view/internal/operations"
 	"github.com/carlos-sarmiento/git-view/internal/repository"
+	"github.com/carlos-sarmiento/git-view/internal/security"
 )
 
 // TestCachedStatusReadSurvivesInitiatorCancellation covers M2: a coalesced status
@@ -195,6 +197,36 @@ func TestCreateExclusionConflict(t *testing.T) {
 	}
 	if ct := second.Result().Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
 		t.Fatalf("conflict content type = %q, want problem+json", ct)
+	}
+}
+
+// TestWriteReadErrorSeparatesInputFromExecution covers L3: caller-input failures
+// map to 4xx (missing path 404, invalid selector/escape 400) while a genuine
+// internal Git/filesystem failure maps to 500 instead of a misleading 400.
+func TestWriteReadErrorSeparatesInputFromExecution(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"path not found", security.ErrPathNotFound, http.StatusNotFound},
+		{"fs not exist", fmt.Errorf("open: %w", fs.ErrNotExist), http.StatusNotFound},
+		{"invalid argument", fmt.Errorf("bad source: %w", gitservice.ErrInvalidArgument), http.StatusBadRequest},
+		{"path escape", security.ErrPathEscape, http.StatusBadRequest},
+		{"internal git failure", errors.New("git cat-file: exit status 128"), http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			writeReadError(recorder, tc.err)
+			if recorder.Code != tc.want {
+				t.Fatalf("status = %d, want %d", recorder.Code, tc.want)
+			}
+			if tc.want >= http.StatusInternalServerError &&
+				strings.Contains(recorder.Body.String(), "cat-file") {
+				t.Fatalf("5xx body leaked internal detail: %s", recorder.Body.String())
+			}
+		})
 	}
 }
 

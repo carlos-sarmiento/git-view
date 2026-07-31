@@ -384,7 +384,13 @@ func (s Service) OperationStateToken(ctx context.Context, repo repository.Reposi
 }
 
 func operationStateToken(repo repository.Repository, state repository.OperationState) string {
-	payload := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d", repo.ID, state.Type, state.HeadOID, state.CurrentStep, state.TotalSteps)
+	// Fingerprint every merge head (not just the primary HeadOID) so an octopus
+	// merge's full parent set is captured in the preview->execute token.
+	heads := state.HeadOID
+	if len(state.MergeHeads) > 0 {
+		heads = strings.Join(state.MergeHeads, " ")
+	}
+	payload := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d", repo.ID, state.Type, heads, state.CurrentStep, state.TotalSteps)
 	digest := sha256.Sum256([]byte(payload))
 	return "state_" + base64.RawURLEncoding.EncodeToString(digest[:])
 }

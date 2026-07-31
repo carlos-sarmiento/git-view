@@ -965,6 +965,10 @@ func (s *Server) commits(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := s.Git.History(r.Context(), repo, gitservice.HistoryOptions{Cursor: r.URL.Query().Get("cursor"), PageSize: limit, Branch: r.URL.Query().Get("branch")})
 	if err != nil {
+		if errors.Is(err, gitservice.ErrInvalidArgument) {
+			writeProblem(w, http.StatusBadRequest, err)
+			return
+		}
 		writeProblem(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -1513,19 +1517,20 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 // writeReadError maps a failure from a path- or ref-scoped read endpoint
-// (file content, diff, commit detail/diff) to a consistent client-error status:
-// a missing path becomes 404, and any other read failure — an escaped or invalid
-// path, an unknown revision or sha — becomes 400, since these endpoints are
-// driven by caller-supplied selectors. Cleanly separating a genuine internal Git
-// failure from bad input here would require the gitservice package to return
-// typed sentinel errors (a cross-package change); until then these endpoints
-// stay uniformly 4xx as they were before.
+// (file content, diff, commit detail/diff) to the right status by distinguishing
+// caller input from internal failure: a missing path is 404; an escaping or
+// otherwise invalid selector (bad path, revision, sha, baseline, or file source,
+// surfaced by gitservice as ErrInvalidArgument or by security as ErrPathEscape)
+// is 400; and any remaining failure — a genuine Git or filesystem error — is a
+// 500 so an internal fault is no longer reported as a bad request.
 func writeReadError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, security.ErrPathNotFound) || errors.Is(err, fs.ErrNotExist):
 		writeProblem(w, http.StatusNotFound, err)
-	default:
+	case errors.Is(err, gitservice.ErrInvalidArgument) || errors.Is(err, security.ErrPathEscape):
 		writeProblem(w, http.StatusBadRequest, err)
+	default:
+		writeProblem(w, http.StatusInternalServerError, err)
 	}
 }
 

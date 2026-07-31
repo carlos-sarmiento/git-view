@@ -89,6 +89,7 @@ func run(args []string) error {
 		Runner: runner, Reader: gitstate.Reader{Runner: runner}, Detector: gitstate.OperationDetector{},
 		Operations: operationManager, MaximumDiffBytes: cfg.MaximumDiffBytes,
 		MaximumDiffLines: cfg.MaximumDiffLines, MaximumFileBytes: cfg.MaximumFileViewBytes,
+		Classification: gitservice.NewClassificationCache(64),
 	}
 	scanner := discovery.Scanner{Inspector: repository.IdentityInspector{Runner: runner}, Concurrency: 8}
 	api := httpapi.New(cfg, database, scanner, git, operationManager, version)
