@@ -40,7 +40,7 @@ is in [docs/design-reference.md](docs/design-reference.md).
   roots.
 - An authenticated reverse proxy for production access.
 
-Go 1.26.5 and Bun 1.2 or newer are required only for development and source
+Go 1.26.6 and Bun 1.2 or newer are required only for development and source
 builds. The Homebrew formula installs a prebuilt executable and does not install
 either toolchain.
 
