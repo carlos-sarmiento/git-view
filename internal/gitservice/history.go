@@ -418,7 +418,19 @@ func (s Service) CommitDiff(ctx context.Context, repo repository.Repository, sha
 			return Diff{}, err
 		}
 	}
-	args := []string{"show", "--format=", "--no-ext-diff", "--no-color", "--unified=3", "--binary", sha}
+	contextLines := 3
+	if path != "" {
+		contextLines = fullFileDiffContext
+	}
+	args := []string{
+		"show",
+		"--format=",
+		"--no-ext-diff",
+		"--no-color",
+		fmt.Sprintf("--unified=%d", contextLines),
+		"--binary",
+		sha,
+	}
 	if path != "" {
 		args = append(args, "--", path)
 	}

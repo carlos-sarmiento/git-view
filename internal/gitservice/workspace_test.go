@@ -67,6 +67,31 @@ func TestExpandedDiffRaisesBoundsWithoutRemovingHardLimit(t *testing.T) {
 	}
 }
 
+func TestDiffShowsEntireModifiedFile(t *testing.T) {
+	fixture := newServiceFixture(t)
+	const original = "first unchanged\nsecond unchanged\nthird unchanged\nfourth unchanged\nold value\nsixth unchanged\nseventh unchanged\neighth unchanged\nninth unchanged\n"
+	const modified = "first unchanged\nsecond unchanged\nthird unchanged\nfourth unchanged\nnew value\nsixth unchanged\nseventh unchanged\neighth unchanged\nninth unchanged\n"
+	writeFixtureFile(t, fixture.repo.WorktreePath, "tracked.txt", original)
+	fixture.git("commit", "-am", "expand tracked fixture")
+	writeFixtureFile(t, fixture.repo.WorktreePath, "tracked.txt", modified)
+
+	diff := mustDiff(t, fixture, "tracked.txt", "unstaged")
+	if len(diff.Hunks) != 1 {
+		t.Fatalf("modified file hunks = %d, want 1: %#v", len(diff.Hunks), diff)
+	}
+	lines := diff.Hunks[0].Lines
+	if len(lines) != 10 {
+		t.Fatalf("modified file lines = %d, want 10: %#v", len(lines), lines)
+	}
+	if lines[0].Content != "first unchanged" || lines[len(lines)-1].Content != "ninth unchanged" {
+		t.Fatalf("full file context missing: %#v", lines)
+	}
+	if lines[4].Kind != "deletion" || lines[4].Content != "old value" ||
+		lines[5].Kind != "addition" || lines[5].Content != "new value" {
+		t.Fatalf("modified lines not preserved: %#v", lines)
+	}
+}
+
 func TestDiffShowsFullContentForNewAndDeletedFiles(t *testing.T) {
 	fixture := newServiceFixture(t)
 	const content = "first line\nsecond line\nthird line\n"

@@ -81,6 +81,32 @@ func TestHistoryCommitDetailAndDiffWithRealGit(t *testing.T) {
 	}
 }
 
+func TestCommitFileDiffShowsEntireFile(t *testing.T) {
+	fixture := newServiceFixture(t)
+	const original = "first unchanged\nsecond unchanged\nthird unchanged\nfourth unchanged\nold value\nsixth unchanged\nseventh unchanged\neighth unchanged\nninth unchanged\n"
+	const modified = "first unchanged\nsecond unchanged\nthird unchanged\nfourth unchanged\nnew value\nsixth unchanged\nseventh unchanged\neighth unchanged\nninth unchanged\n"
+	writeFixtureFile(t, fixture.repo.WorktreePath, "tracked.txt", original)
+	fixture.git("commit", "-am", "expand tracked fixture")
+	writeFixtureFile(t, fixture.repo.WorktreePath, "tracked.txt", modified)
+	fixture.git("commit", "-am", "modify middle line")
+	sha := strings.TrimSpace(fixture.git("rev-parse", "HEAD"))
+
+	diff, err := fixture.service.CommitDiff(context.Background(), fixture.repo, sha, "tracked.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diff.Hunks) != 1 {
+		t.Fatalf("commit file hunks = %d, want 1: %#v", len(diff.Hunks), diff)
+	}
+	lines := diff.Hunks[0].Lines
+	if len(lines) != 10 {
+		t.Fatalf("commit file lines = %d, want 10: %#v", len(lines), lines)
+	}
+	if lines[0].Content != "first unchanged" || lines[len(lines)-1].Content != "ninth unchanged" {
+		t.Fatalf("full commit file context missing: %#v", lines)
+	}
+}
+
 func TestHistoryMergeLanesContinueAcrossPageBoundaryDeterministically(t *testing.T) {
 	fixture := newServiceFixture(t)
 	base := strings.TrimSpace(fixture.git("rev-parse", "HEAD"))

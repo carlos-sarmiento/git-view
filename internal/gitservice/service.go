@@ -384,6 +384,11 @@ func (s Service) resolveHeadCommit(ctx context.Context, repo repository.Reposito
 // truncates before the first NUL.
 const binarySniffLimit = 8000
 
+// fullFileDiffContext asks Git to include every unchanged line around a file's
+// modifications. The existing stdout and structured-line limits still bound
+// the response for exceptionally large files.
+const fullFileDiffContext = 2147483647
+
 func detectBinary(content []byte) bool {
 	window := content
 	if len(window) > binarySniffLimit {
@@ -411,7 +416,12 @@ func (s Service) DiffWithOptions(ctx context.Context, repo repository.Repository
 	if err != nil {
 		return Diff{}, err
 	}
-	args := []string{"diff", "--no-ext-diff", "--no-color", "--unified=3"}
+	args := []string{
+		"diff",
+		"--no-ext-diff",
+		"--no-color",
+		fmt.Sprintf("--unified=%d", fullFileDiffContext),
+	}
 	switch baseline {
 	case "staged":
 		args = append(args, "--cached")

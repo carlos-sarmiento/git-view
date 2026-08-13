@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GitViewer API
-  version: 2026.08.13.1
+  version: 2026.08.13.2
   license:
     name: Proprietary
     identifier: LicenseRef-Proprietary
@@ -439,7 +439,7 @@ paths:
     get:
       operationId: getWorkingCopyDiff
       tags: [Changes]
-      summary: Get a bounded staged or unstaged diff
+      summary: Get a bounded full-file staged or unstaged diff
       parameters:
         - $ref: "#/components/parameters/RepoId"
         - $ref: "#/components/parameters/RequiredRelativePath"
@@ -640,7 +640,7 @@ paths:
     get:
       operationId: getCommitDiff
       tags: [Commits]
-      summary: Get a bounded commit or commit-file diff
+      summary: Get a bounded commit summary or full commit-file diff
       parameters:
         - $ref: "#/components/parameters/RepoId"
         - $ref: "#/components/parameters/CommitSha"
