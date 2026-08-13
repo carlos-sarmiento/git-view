@@ -1,7 +1,7 @@
 {
   "name": "gitviewer-web",
   "private": true,
-  "version": "2026.08.13",
+  "version": "2026.08.13.1",
   "type": "module",
   "scripts": {
     "dev": "vite",

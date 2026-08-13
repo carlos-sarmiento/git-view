@@ -165,6 +165,17 @@ func (p *Poller) WatchShared(parent context.Context, repositoryID, worktreePath,
 			// fingerprint as a correctness path.
 			schedule("watch_error")
 		}
+		handleEvent := func(event fsnotify.Event) bool {
+			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
+				return false
+			}
+			if budget != nil && event.Op&fsnotify.Create != 0 && shouldWatchCreatedDirectory(event.Name, worktreePath) {
+				if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
+					_ = addWatchTree(budget, event.Name, true, newWorktreeRelevance(worktreePath))
+				}
+			}
+			return true
+		}
 
 		for {
 			select {
@@ -176,15 +187,9 @@ func (p *Poller) WatchShared(parent context.Context, repositoryID, worktreePath,
 					schedule("watch_error")
 					continue
 				}
-				if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
-					continue
+				if handleEvent(event) {
+					schedule("filesystem_change")
 				}
-				if budget != nil && event.Op&fsnotify.Create != 0 && shouldWatchCreatedDirectory(event.Name, worktreePath) {
-					if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-						_ = addWatchTree(budget, event.Name, true, newWorktreeRelevance(worktreePath))
-					}
-				}
-				schedule("filesystem_change")
 			case _, ok := <-watchErrors:
 				if !ok {
 					watchErrors = nil
@@ -192,6 +197,39 @@ func (p *Poller) WatchShared(parent context.Context, repositoryID, worktreePath,
 				}
 				schedule("watch_error")
 			case at := <-debounceC:
+				// A timer and buffered native events can become ready together.
+				// Drain those already-delivered events before notifying so select
+				// scheduling cannot split one filesystem burst into duplicates.
+				deferredReason := pendingReason
+				deferred := false
+			drain:
+				for {
+					select {
+					case event, ok := <-events:
+						if !ok {
+							events = nil
+							deferredReason = "watch_error"
+							deferred = true
+							continue
+						}
+						if handleEvent(event) {
+							deferred = true
+						}
+					case _, ok := <-watchErrors:
+						if !ok {
+							watchErrors = nil
+							continue
+						}
+						deferredReason = "watch_error"
+						deferred = true
+					default:
+						break drain
+					}
+				}
+				if deferred {
+					schedule(deferredReason)
+					continue
+				}
 				debounceC = nil
 				debounce = nil
 				notify(Invalidation{RepositoryID: repositoryID, At: at.UTC(), Reason: pendingReason})
