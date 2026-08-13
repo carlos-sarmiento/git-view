@@ -61,7 +61,7 @@ describe("UIPreferenceSync", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("does not save before hydration resolves and lets the server value win", async () => {
+  it("keeps and persists a local edit made while hydration is pending", async () => {
     let resolvePreference!: (value: UIPreferenceRecord) => void;
     vi.spyOn(api, "uiPreferences").mockImplementation(
       () => new Promise((resolve) => (resolvePreference = resolve)),
@@ -75,7 +75,26 @@ describe("UIPreferenceSync", () => {
     expect(save).not.toHaveBeenCalled();
 
     await act(async () => resolvePreference(record({ theme: "dark" })));
-    expect(useUIStore.getState().theme).toBe("dark");
+    expect(useUIStore.getState().theme).toBe("light");
+    await act(async () => vi.advanceTimersByTime(500));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ theme: "light" }));
+  });
+
+  it("preserves local state without writing defaults when hydration fails", async () => {
+    vi.useFakeTimers();
+    let rejectPreference!: (error: Error) => void;
+    vi.spyOn(api, "uiPreferences").mockImplementation(
+      () => new Promise((_, reject) => (rejectPreference = reject)),
+    );
+    const save = vi.spyOn(api, "saveUIPreferences").mockResolvedValue(record({}));
+    render(<UIPreferenceSync />);
+
+    act(() => useUIStore.getState().setTheme("light"));
+    await act(async () => rejectPreference(new Error("preferences unavailable")));
+    await act(async () => vi.advanceTimersByTime(1_000));
+
+    expect(useUIStore.getState().theme).toBe("light");
     expect(save).not.toHaveBeenCalled();
   });
 

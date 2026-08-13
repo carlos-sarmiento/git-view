@@ -35,6 +35,8 @@ type Request struct {
 	Dir        string
 	Args       []string
 	Env        []string
+	MaxStdout  int
+	MaxStderr  int
 }
 
 type Result struct {
@@ -99,14 +101,27 @@ func (r *Runner) Run(ctx context.Context, request Request) (Result, error) {
 	if err := validateArgs(request.Args); err != nil {
 		return result, &Error{Result: result, Cause: err}
 	}
+	if request.MaxStdout < 0 || request.MaxStderr < 0 {
+		return result, &Error{Result: result, Cause: errors.New("Git request output limits must not be negative")}
+	}
 
 	timeout := r.Timeout
 	if timeout <= 0 {
 		return result, &Error{Result: result, Cause: errors.New("git operation timeout must be positive")}
 	}
 	maxStdout, maxStderr := r.MaxStdout, r.MaxStderr
+	if request.MaxStdout > 0 {
+		maxStdout = request.MaxStdout
+	}
+	if request.MaxStderr > 0 {
+		maxStderr = request.MaxStderr
+	}
 	if maxStdout <= 0 || maxStderr <= 0 {
 		return result, &Error{Result: result, Cause: errors.New("git output limits must be positive")}
+	}
+	maximumCaptureLimit := int(^uint(0)>>1) - redactionMargin
+	if maxStdout > maximumCaptureLimit || maxStderr > maximumCaptureLimit {
+		return result, &Error{Result: result, Cause: errors.New("git output limits exceed platform capacity")}
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)

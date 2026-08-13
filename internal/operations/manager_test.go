@@ -101,12 +101,13 @@ func TestManagerRecordsTerminalTransitionBeforePublishing(t *testing.T) {
 			close(releaseTerminalHook)
 		}
 	}()
-	manager.SetRecordHook(func(record Record) {
+	manager.SetRecordHook(func(record Record) error {
 		if record.State != StateFailed {
-			return
+			return nil
 		}
 		close(terminalHookStarted)
 		<-releaseTerminalHook
+		return nil
 	})
 
 	_, err := manager.Enqueue(Request{
@@ -248,6 +249,36 @@ func TestManagerCancelsQueuedOperation(t *testing.T) {
 	record, ok := manager.Get(second.ID)
 	if !ok || record.State != StateCancelled {
 		t.Fatalf("cancelled record = %#v", record)
+	}
+}
+
+func TestManagerSubscriberOverflowRequiresResyncBeforeNormalDelivery(t *testing.T) {
+	manager := NewManager()
+	defer manager.Close()
+	events, unsubscribe := manager.Subscribe(1)
+	defer unsubscribe()
+
+	manager.publish(Event{Type: "operation.queued"})
+	manager.publish(Event{Type: "operation.running"})
+	manager.publish(Event{Type: "operation.succeeded"})
+
+	select {
+	case event := <-events:
+		if event.Type != EventResync {
+			t.Fatalf("first event after overflow = %q, want %q", event.Type, EventResync)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("subscriber did not receive a resync boundary")
+	}
+
+	manager.publish(Event{Type: "operation.failed"})
+	select {
+	case event := <-events:
+		if event.Type != "operation.failed" {
+			t.Fatalf("event after resync = %q, want operation.failed", event.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("subscriber did not resume normal ordered delivery")
 	}
 }
 

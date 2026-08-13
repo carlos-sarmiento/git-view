@@ -306,7 +306,7 @@ func TestAPIExactPathScanUsesContainedRegistrationAndReportsCounters(t *testing.
 		"exactPaths": []map[string]string{{"rootId": "root", "relativePath": "project/escape"}},
 	}, apiHost, apiOrigin, true))
 	decodeResponse(t, escape, &accepted)
-	waitForScan(t, fixture.server, accepted.ID)
+	waitForTerminalScan(t, fixture.server, accepted.ID, "failed")
 	fixture.server.scansMu.RLock()
 	escapedScan := cloneScanRecord(fixture.server.scans[accepted.ID], time.Now().UTC())
 	fixture.server.scansMu.RUnlock()
@@ -378,10 +378,15 @@ func newAPIFixture(t *testing.T) *apiFixture {
 	}
 	manager := operations.NewManager()
 	t.Cleanup(manager.Close)
-	manager.SetRecordHook(func(record operations.Record) {
+	manager.SetRecordHook(func(record operations.Record) error {
 		if err := database.SaveOperation(context.Background(), record); err != nil {
 			t.Errorf("persist operation: %v", err)
+			return err
 		}
+		return nil
+	})
+	manager.SetRecordBatchHook(func(records []operations.Record) error {
+		return database.SaveOperations(context.Background(), records)
 	})
 	cfg := config.Config{
 		ListenAddress: "127.0.0.1:0", DatabasePath: databasePath, GitExecutable: gitPath,
@@ -462,6 +467,10 @@ func decodeResponse(t *testing.T, response *httptest.ResponseRecorder, destinati
 }
 
 func waitForScan(t *testing.T, server *Server, id string) {
+	waitForTerminalScan(t, server, id, "succeeded")
+}
+
+func waitForTerminalScan(t *testing.T, server *Server, id, want string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -472,15 +481,15 @@ func waitForScan(t *testing.T, server *Server, id string) {
 			state = record.State
 		}
 		server.scansMu.RUnlock()
-		if state == "succeeded" {
+		if state == want {
 			return
 		}
 		if state == "failed" || state == "cancelled" {
-			t.Fatalf("scan %s failed", id)
+			t.Fatalf("scan %s state=%s want=%s", id, state, want)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("scan %s did not complete", id)
+	t.Fatalf("scan %s did not reach state=%s", id, want)
 }
 
 func waitAPIOperation(t *testing.T, manager *operations.Manager, id string, want operations.State) operations.Record {

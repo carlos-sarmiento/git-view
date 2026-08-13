@@ -53,6 +53,41 @@ func TestRunnerBoundsOutput(t *testing.T) {
 	}
 }
 
+func TestRunnerRequestOutputBoundsOverrideDefaults(t *testing.T) {
+	runner := testRunner(t, 2*time.Second)
+	runner.MaxStdout = 32
+	result, err := runner.Run(context.Background(), Request{
+		Category: CategoryTest, Repository: "repo_test", Dir: t.TempDir(),
+		Args: []string{"help", "-a"}, MaxStdout: 96,
+	})
+	if err != nil {
+		t.Fatalf("git help -a: %v", err)
+	}
+	if !result.StdoutTruncated || len(result.Stdout) != 96 {
+		t.Fatalf("request override output len=%d truncated=%v", len(result.Stdout), result.StdoutTruncated)
+	}
+	defaultResult, err := runner.Run(context.Background(), Request{
+		Category: CategoryTest, Repository: "repo_test", Dir: t.TempDir(), Args: []string{"help", "-a"},
+	})
+	if err != nil {
+		t.Fatalf("git help -a with default: %v", err)
+	}
+	if !defaultResult.StdoutTruncated || len(defaultResult.Stdout) != 32 {
+		t.Fatalf("default output len=%d truncated=%v", len(defaultResult.Stdout), defaultResult.StdoutTruncated)
+	}
+	runner.MaxStderr = 16
+	stderrResult, err := runner.Run(context.Background(), Request{
+		Category: CategoryTest, Repository: "repo_test", Dir: t.TempDir(),
+		Args: []string{strings.Repeat("invalid-command-", 8)}, MaxStderr: 48,
+	})
+	if err == nil {
+		t.Fatal("invalid Git command unexpectedly succeeded")
+	}
+	if !stderrResult.StderrTruncated || len(stderrResult.Stderr) != 48 {
+		t.Fatalf("request stderr override len=%d truncated=%v", len(stderrResult.Stderr), stderrResult.StderrTruncated)
+	}
+}
+
 func TestRedactBoundedRedactsCredentialStraddlingLimit(t *testing.T) {
 	const maxStdout = 32
 	// prefix=13 places "user:secret" inside the 32-byte display limit but the
@@ -135,6 +170,49 @@ func TestRedactRemoteURL(t *testing.T) {
 	}
 	if !strings.Contains(got, "example.test/repo.git") || !strings.Contains(got, "view=full") {
 		t.Fatalf("useful URL context was lost: %q", got)
+	}
+}
+
+func TestRedactSensitiveURLQueryVariants(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "private token", input: "https://example.test/repo?private_token=abc&view=full", want: "private_token=[REDACTED]"},
+		{name: "mixed case token", input: "https://example.test/repo?Access-ToKeN=abc", want: "Access-ToKeN=[REDACTED]"},
+		{name: "camel case access token", input: "https://example.test/repo?accessToken=abc", want: "accessToken=[REDACTED]"},
+		{name: "password", input: "https://example.test/repo?db_PassWord=abc", want: "db_PassWord=[REDACTED]"},
+		{name: "api key hyphen", input: "https://example.test/repo?API-KEY=abc", want: "API-KEY=[REDACTED]"},
+		{name: "provider signature", input: "https://example.test/repo?X-Amz-Signature=abc", want: "X-Amz-Signature=[REDACTED]"},
+		{name: "short signature", input: "https://example.test/repo?sig=abc", want: "sig=[REDACTED]"},
+		{name: "semicolon separator", input: "https://example.test/repo?view=full;sig=abc", want: "sig=[REDACTED]"},
+		{name: "secret", input: "prefix https://example.test/repo?client_secret=abc suffix", want: "client_secret=[REDACTED]"},
+		{name: "encoded key", input: "https://example.test/repo?private%5Ftoken=abc", want: "private%5Ftoken=[REDACTED]"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := Redact(test.input)
+			if strings.Contains(got, "abc") || !strings.Contains(got, test.want) {
+				t.Fatalf("Redact(%q) = %q", test.input, got)
+			}
+			if strings.Contains(test.input, "view=full") && !strings.Contains(got, "view=full") {
+				t.Fatalf("benign query value was lost: %q", got)
+			}
+		})
+	}
+}
+
+func TestRedactPreservesBenignURLQueryKeys(t *testing.T) {
+	input := "https://example.test/repo?monkey=banana&tokenizer=bpe&view=full"
+	if got := Redact(input); got != input {
+		t.Fatalf("Redact(%q) = %q", input, got)
+	}
+}
+
+func TestRedactRetainsUserinfoRedaction(t *testing.T) {
+	got := Redact("failure: https://alice:password@example.test/repo.git?view=full")
+	if strings.Contains(got, "alice") || strings.Contains(got, "password") || !strings.Contains(got, "[REDACTED]@example.test") {
+		t.Fatalf("userinfo was not redacted: %q", got)
 	}
 }
 

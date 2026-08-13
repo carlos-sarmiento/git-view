@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func TestPollerEmitsAfterExternalChange(t *testing.T) {
@@ -278,6 +280,173 @@ func TestPollerDetectsExternalStageUnstageAndCommit(t *testing.T) {
 	waitFilesystemInvalidation(t, events, "restage")
 	runGit(t, root, "commit", "-m", "external")
 	waitFilesystemInvalidation(t, events, "commit")
+}
+
+func TestTrackedGenericDirectoriesParticipateInWatchesAndFingerprints(t *testing.T) {
+	root := t.TempDir()
+	runGit(t, root, "init", "-b", "main")
+
+	directories := []string{"bin", "vendor", ".yarn", "target", "build", "out"}
+	for _, directory := range directories {
+		path := filepath.Join(root, directory, "tracked.txt")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("initial\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit(t, root, "add", "--", ".")
+
+	native, err := fsnotify.NewBufferedWatcher(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer native.Close()
+	budget := &watchBudget{native: native, max: 64}
+	if err := addWatchTree(budget, root, true, newWorktreeRelevance(root)); err != nil {
+		t.Fatal(err)
+	}
+	watched := make(map[string]struct{}, len(native.WatchList()))
+	for _, path := range native.WatchList() {
+		watched[filepath.Clean(path)] = struct{}{}
+	}
+	for _, directory := range directories {
+		path := filepath.Join(root, directory)
+		if _, ok := watched[path]; !ok {
+			t.Errorf("tracked generic directory %q was not watched", directory)
+		}
+		if !shouldWatchCreatedDirectory(path, root) {
+			t.Errorf("tracked generic directory %q would be pruned after creation", directory)
+		}
+	}
+
+	previous, err := fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, directory := range directories {
+		path := filepath.Join(root, directory, "tracked.txt")
+		if err := os.WriteFile(path, []byte("changed payload "+directory+string(rune('a'+index))+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		current, err := fingerprint(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current == previous {
+			t.Errorf("fingerprint ignored tracked generic directory %q", directory)
+		}
+		previous = current
+	}
+}
+
+func TestIgnoredUntrackedGenericDirectoryIsPruned(t *testing.T) {
+	root := t.TempDir()
+	runGit(t, root, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("build/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "build")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(path, "ignored.txt")
+	if err := os.WriteFile(file, []byte("initial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	relevance := newWorktreeRelevance(root)
+	if !relevance.shouldPrune(path) {
+		t.Fatal("ignored untracked generic directory was not prunable")
+	}
+	if shouldWatchCreatedDirectory(path, root) {
+		t.Fatal("ignored untracked generic directory would be watched after creation")
+	}
+	native, err := fsnotify.NewBufferedWatcher(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer native.Close()
+	if err := addWatchTree(&watchBudget{native: native, max: 16}, root, true, relevance); err != nil {
+		t.Fatal(err)
+	}
+	for _, watched := range native.WatchList() {
+		if filepath.Clean(watched) == path {
+			t.Fatal("ignored untracked generic directory received a native watch")
+		}
+	}
+
+	before, err := fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("changed ignored content\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatal("ignored untracked generic directory affected fallback fingerprint")
+	}
+}
+
+func TestGitInspectionFailureIncludesGenericDirectory(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "build")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(path, "file.txt")
+	if err := os.WriteFile(file, []byte("initial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	relevance := newWorktreeRelevance(root)
+	if relevance.trackedKnown {
+		t.Fatal("non-repository unexpectedly produced tracked Git state")
+	}
+	if relevance.shouldPrune(path) {
+		t.Fatal("Git inspection failure pruned a generic directory")
+	}
+	if !shouldWatchCreatedDirectory(path, root) {
+		t.Fatal("Git inspection failure rejected a newly created generic directory")
+	}
+	native, err := fsnotify.NewBufferedWatcher(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer native.Close()
+	if err := addWatchTree(&watchBudget{native: native, max: 16}, root, true, relevance); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, watched := range native.WatchList() {
+		if filepath.Clean(watched) == path {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("Git inspection failure omitted a generic directory from native watches")
+	}
+
+	before, err := fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("changed after Git failure\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after == before {
+		t.Fatal("Git inspection failure omitted a generic directory from fallback fingerprint")
+	}
 }
 
 func waitInvalidation(t *testing.T, events <-chan Invalidation) Invalidation {

@@ -3,7 +3,14 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./client";
-import { queryKeys, useOperations, useRealtimeInvalidation, useRunOperation } from "./queries";
+import {
+  clearPendingOptimisticChanges,
+  hasPendingOptimisticChange,
+  queryKeys,
+  useOperations,
+  useRealtimeInvalidation,
+  useRunOperation,
+} from "./queries";
 import type { GitOperation, RepositoryDetail, RepositoryStatus, RepositorySummary } from "./types";
 
 class EventSourceStub {
@@ -44,6 +51,7 @@ function setupClient() {
 }
 
 beforeEach(() => {
+  clearPendingOptimisticChanges();
   EventSourceStub.latest = undefined;
   Object.defineProperty(globalThis, "EventSource", {
     configurable: true,
@@ -52,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearPendingOptimisticChanges();
   vi.restoreAllMocks();
   Object.defineProperty(globalThis, "EventSource", {
     configurable: true,
@@ -254,6 +263,59 @@ describe("realtime reconnection catch-up", () => {
     expect(invalidateQueries).toHaveBeenCalledWith(
       expect.objectContaining({ predicate: expect.any(Function) }),
     );
+    unmount();
+  });
+
+  it("clears optimistic guards before a resync invalidates authoritative state", async () => {
+    const { client, wrapper } = setupClient();
+    const repositoryId = "repo-resync";
+    const status: RepositoryStatus = {
+      repositoryId,
+      refreshedAt: "2026-07-26T12:00:00Z",
+      files: [{ path: "src/a.ts", status: "modified", staged: false, unstaged: true }],
+    };
+    client.setQueryData(queryKeys.status(repositoryId), status);
+    vi.spyOn(api, "run").mockResolvedValue({
+      id: "op-resync",
+      repositoryId,
+      repositoryName: "repo",
+      kind: "stage",
+      label: "git add",
+      status: "queued",
+      createdAt: "2026-07-26T12:00:00Z",
+    });
+    const invalidateQueries = vi.spyOn(client, "invalidateQueries");
+    const { result, unmount } = renderHook(
+      () => {
+        useRealtimeInvalidation();
+        return useRunOperation(repositoryId);
+      },
+      { wrapper },
+    );
+
+    act(() => {
+      result.current.mutate({
+        operation: "stage",
+        body: { scope: "files", paths: ["src/a.ts"] },
+      });
+    });
+    await waitFor(() => expect(api.run).toHaveBeenCalled());
+    expect(hasPendingOptimisticChange(repositoryId)).toBe(true);
+
+    invalidateQueries.mockClear();
+    act(() => EventSourceStub.latest?.emit("resync", { type: "resync" }));
+
+    expect(hasPendingOptimisticChange(repositoryId)).toBe(false);
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.repositories });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.operations });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.scans });
+    const predicateCall = invalidateQueries.mock.calls.find(
+      ([filters]) => "predicate" in (filters as object),
+    );
+    expect(predicateCall).toBeDefined();
+    const predicate = (predicateCall?.[0] as { predicate: (query: unknown) => boolean }).predicate;
+    expect(predicate({ queryKey: queryKeys.status(repositoryId) })).toBe(true);
+    expect(predicate({ queryKey: queryKeys.operationState(repositoryId) })).toBe(true);
     unmount();
   });
 

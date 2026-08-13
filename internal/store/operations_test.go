@@ -49,6 +49,46 @@ func TestSaveAndListOperations(t *testing.T) {
 	}
 }
 
+func TestSaveOperationsPersistsBatchAtomically(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "gitviewer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	if _, err := s.ReconcileRepositories(ctx, nil, []repository.Repository{{
+		ID: "repo", WorktreePath: "/repo", GitDir: "/repo/.git", CommonGitDir: "/repo/.git",
+		RootID: "root", DisplayName: "repo", DiscoveredAt: now, LastSeenAt: now,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	valid := operations.Record{
+		ID: "sync-pull", RepositoryID: "repo", CommonGitDir: "/repo/.git",
+		Kind: "sync_pull", State: operations.StateQueued, CreatedAt: now,
+	}
+	invalid := valid
+	invalid.ID = "sync-push"
+	invalid.Kind = "sync_push"
+	invalid.RepositoryID = "missing"
+	if err := s.SaveOperations(ctx, []operations.Record{valid, invalid}); err == nil {
+		t.Fatal("invalid batch was persisted")
+	}
+	if _, err := s.GetOperation(ctx, valid.ID); err == nil {
+		t.Fatal("first operation survived a failed batch")
+	}
+
+	invalid.RepositoryID = "repo"
+	if err := s.SaveOperations(ctx, []operations.Record{valid, invalid}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{valid.ID, invalid.ID} {
+		if _, err := s.GetOperation(ctx, id); err != nil {
+			t.Fatalf("load persisted batch operation %s: %v", id, err)
+		}
+	}
+}
+
 func TestGetAndRetentionCleanupPreserveRunningOperations(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "gitviewer.db"))

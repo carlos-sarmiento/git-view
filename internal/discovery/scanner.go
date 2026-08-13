@@ -45,6 +45,7 @@ type Report struct {
 	StartedAt           time.Time               `json:"startedAt"`
 	CompletedAt         time.Time               `json:"completedAt"`
 	RootsScanned        []string                `json:"rootsScanned"`
+	IncompleteRoots     []string                `json:"incompleteRoots,omitempty"`
 	DirectoriesVisited  int64                   `json:"directoriesVisited"`
 	CandidatesValidated int64                   `json:"candidatesValidated"`
 	Repositories        []repository.Repository `json:"repositories"`
@@ -69,6 +70,13 @@ func (s Scanner) Scan(ctx context.Context, roots []config.Root, exclusions []con
 	started := now().UTC()
 	report := Report{ID: fmt.Sprintf("scan_%d", started.UnixNano()), StartedAt: started}
 	var reportMu sync.Mutex
+	incompleteRoots := make(map[string]struct{})
+	recordError := func(scanError ScanError) {
+		reportMu.Lock()
+		report.Errors = append(report.Errors, scanError)
+		incompleteRoots[scanError.RootID] = struct{}{}
+		reportMu.Unlock()
+	}
 
 	concurrency := s.Concurrency
 	if concurrency <= 0 {
@@ -122,9 +130,7 @@ func (s Scanner) Scan(ctx context.Context, roots []config.Root, exclusions []con
 					return ctx.Err()
 				}
 				if walkErr != nil {
-					reportMu.Lock()
-					report.Errors = append(report.Errors, ScanError{RootID: root.ID, Path: path, Error: walkErr.Error()})
-					reportMu.Unlock()
+					recordError(ScanError{RootID: root.ID, Path: path, Error: walkErr.Error()})
 					if entry != nil && entry.IsDir() {
 						return filepath.SkipDir
 					}
@@ -180,9 +186,7 @@ func (s Scanner) Scan(ctx context.Context, roots []config.Root, exclusions []con
 				return nil
 			})
 			if walkErr != nil && !errors.Is(walkErr, context.Canceled) && !errors.Is(walkErr, context.DeadlineExceeded) {
-				reportMu.Lock()
-				report.Errors = append(report.Errors, ScanError{RootID: root.ID, Path: root.Path, Error: walkErr.Error()})
-				reportMu.Unlock()
+				recordError(ScanError{RootID: root.ID, Path: root.Path, Error: walkErr.Error()})
 			}
 		}
 	}()
@@ -190,9 +194,7 @@ func (s Scanner) Scan(ctx context.Context, roots []config.Root, exclusions []con
 	seen := make(map[string]struct{})
 	for result := range results {
 		if result.err.Error != "" {
-			reportMu.Lock()
-			report.Errors = append(report.Errors, result.err)
-			reportMu.Unlock()
+			recordError(result.err)
 			continue
 		}
 		if _, exists := seen[result.repo.ID]; exists {
@@ -204,11 +206,26 @@ func (s Scanner) Scan(ctx context.Context, roots []config.Root, exclusions []con
 	<-walkDone
 	report.Cancelled = ctx.Err() != nil
 	report.CompletedAt = now().UTC()
+	for rootID := range incompleteRoots {
+		report.IncompleteRoots = append(report.IncompleteRoots, rootID)
+	}
+	sort.Strings(report.IncompleteRoots)
 	sort.Slice(report.Repositories, func(i, j int) bool {
 		return report.Repositories[i].WorktreePath < report.Repositories[j].WorktreePath
 	})
 	sort.Slice(report.Excluded, func(i, j int) bool { return report.Excluded[i].Path < report.Excluded[j].Path })
 	return report, ctx.Err()
+}
+
+// RootComplete reports whether traversal and repository inspection completed
+// without an error for one requested root.
+func (r Report) RootComplete(rootID string) bool {
+	for _, incomplete := range r.IncompleteRoots {
+		if incomplete == rootID {
+			return false
+		}
+	}
+	return true
 }
 
 func symlinkSkipReason(path, canonicalRoot string) string {

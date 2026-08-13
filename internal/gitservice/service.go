@@ -323,6 +323,19 @@ func (s Service) gitBlobFile(ctx context.Context, repo repository.Repository, pa
 	if s.Runner == nil {
 		return FileContent{}, errors.New("Git runner is unavailable")
 	}
+	limit := s.MaximumFileBytes
+	if limit <= 0 {
+		limit = 2 << 20
+	}
+	readLimit := limit
+	if readLimit < int64(binarySniffLimit) {
+		readLimit = int64(binarySniffLimit)
+	}
+	maximumInt := int(^uint(0)>>1) - (8 << 10)
+	if readLimit > int64(maximumInt) {
+		return FileContent{}, errors.New("Git file output limit exceeds platform capacity")
+	}
+	stdoutLimit := int(readLimit)
 	sizeResult, err := s.Runner.Run(ctx, gitexec.Request{
 		Category: gitexec.Category("file"), Repository: repo.ID, Dir: repo.WorktreePath,
 		Args: []string{"cat-file", "-s", object},
@@ -336,14 +349,10 @@ func (s Service) gitBlobFile(ctx context.Context, repo repository.Repository, pa
 	}
 	result, err := s.Runner.Run(ctx, gitexec.Request{
 		Category: gitexec.Category("file"), Repository: repo.ID, Dir: repo.WorktreePath,
-		Args: []string{"cat-file", "blob", object},
+		Args: []string{"cat-file", "blob", object}, MaxStdout: stdoutLimit,
 	})
 	if err != nil {
 		return FileContent{}, fmt.Errorf("read Git file %q: %w", path, err)
-	}
-	limit := s.MaximumFileBytes
-	if limit <= 0 {
-		limit = 2 << 20
 	}
 	raw := result.Stdout
 	binary := detectBinary(raw)

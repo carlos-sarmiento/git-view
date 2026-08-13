@@ -78,12 +78,17 @@ func run(args []string) error {
 	}
 	defer database.Close()
 
-	operationManager := operations.NewManager()
+	operationManager := operations.NewManager(cfg.GitOperationTimeout)
 	defer operationManager.Close()
-	operationManager.SetRecordHook(func(record operations.Record) {
+	operationManager.SetRecordHook(func(record operations.Record) error {
 		if err := database.SaveOperation(context.Background(), record); err != nil {
 			slog.Error("persist Git operation", "operationId", record.ID, "error", err)
+			return err
 		}
+		return nil
+	})
+	operationManager.SetRecordBatchHook(func(records []operations.Record) error {
+		return database.SaveOperations(context.Background(), records)
 	})
 	git := gitservice.Service{
 		Runner: runner, Reader: gitstate.Reader{Runner: runner}, Detector: gitstate.OperationDetector{},

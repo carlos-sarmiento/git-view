@@ -3,8 +3,10 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -135,6 +137,309 @@ func TestListScansNewestFirst(t *testing.T) {
 	}
 	if len(payload.Items) != 2 || payload.Items[0].ID != "new" || payload.Items[1].ID != "old" {
 		t.Fatalf("scans = %+v", payload.Items)
+	}
+}
+
+func TestRootScanFailureDoesNotReconcileWhileSuccessfulRootDoes(t *testing.T) {
+	ctx := context.Background()
+	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "gitviewer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	now := time.Now().UTC()
+	repositories := []repository.Repository{
+		{ID: "keep", WorktreePath: "/failing/keep", GitDir: "/failing/keep/.git", CommonGitDir: "/failing/keep/.git", RootID: "failing", DisplayName: "keep", DiscoveredAt: now, LastSeenAt: now},
+		{ID: "remove", WorktreePath: "/successful/remove", GitDir: "/successful/remove/.git", CommonGitDir: "/successful/remove/.git", RootID: "successful", DisplayName: "remove", DiscoveredAt: now, LastSeenAt: now},
+	}
+	if _, err := database.ReconcileRepositories(ctx, []string{"failing", "successful"}, repositories); err != nil {
+		t.Fatal(err)
+	}
+	record := &scanRecord{
+		ID: "scan", State: "running", Scope: "all-roots", CreatedAt: now,
+		Roots:       []scanRootResult{{RootID: "failing"}, {RootID: "successful"}},
+		Generations: map[string]uint64{"failing": 1, "successful": 2},
+	}
+	failingRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(failingRoot, "broken", ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	successfulRoot := t.TempDir()
+	server := &Server{
+		Store: database, Events: NewBroker(), scans: map[string]*scanRecord{"scan": record},
+		latestRootGeneration: map[string]uint64{"failing": 1, "successful": 2},
+		Scanner:              discovery.Scanner{Inspector: rootAwareInspector{failRoot: "failing"}},
+	}
+	server.runScan(ctx, record, []config.Root{{ID: "failing", Path: failingRoot}, {ID: "successful", Path: successfulRoot}}, nil, nil)
+	kept, err := database.GetRepository(ctx, "keep")
+	if err != nil || kept.Repository.Stale {
+		t.Fatalf("failed-root repository = %+v err=%v", kept, err)
+	}
+	removed, err := database.GetRepository(ctx, "remove")
+	if err != nil || !removed.Repository.Stale {
+		t.Fatalf("successful-root repository = %+v err=%v", removed, err)
+	}
+	if record.State != "failed" || record.Roots[0].State != "failed" || record.Roots[1].State != "completed" {
+		t.Fatalf("scan record = %+v", record)
+	}
+}
+
+type rootAwareInspector struct {
+	failRoot string
+}
+
+func (i rootAwareInspector) Inspect(_ context.Context, candidate, rootID string) (repository.Repository, error) {
+	if rootID == i.failRoot {
+		return repository.Repository{}, fmt.Errorf("inspection failed")
+	}
+	return repository.Repository{ID: rootID + candidate, WorktreePath: candidate, RootID: rootID}, nil
+}
+
+func TestRootGenerationsRejectOlderFullAndRootScopedSnapshots(t *testing.T) {
+	ctx := context.Background()
+	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "gitviewer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	server := &Server{Store: database, latestRootGeneration: map[string]uint64{"root": 2}}
+	newer := &scanRecord{Generations: map[string]uint64{"root": 2}}
+	older := &scanRecord{Generations: map[string]uint64{"root": 1}}
+	now := time.Now().UTC()
+	newRepo := repository.Repository{ID: "new", WorktreePath: "/new", GitDir: "/new/.git", CommonGitDir: "/new/.git", RootID: "root", DisplayName: "new", DiscoveredAt: now, LastSeenAt: now}
+	oldRepo := repository.Repository{ID: "old", WorktreePath: "/old", GitDir: "/old/.git", CommonGitDir: "/old/.git", RootID: "root", DisplayName: "old", DiscoveredAt: now, LastSeenAt: now}
+	if _, applied, err := server.reconcileRootSnapshot(newer, "root", []repository.Repository{newRepo}, true); err != nil || !applied {
+		t.Fatalf("newer reconcile applied=%v err=%v", applied, err)
+	}
+	if _, applied, err := server.reconcileRootSnapshot(older, "root", []repository.Repository{oldRepo}, true); err != nil || applied {
+		t.Fatalf("older full reconcile applied=%v err=%v", applied, err)
+	}
+	if _, applied, err := server.reconcileRootSnapshot(older, "root", []repository.Repository{oldRepo}, false); err != nil || applied {
+		t.Fatalf("older root-scoped reconcile applied=%v err=%v", applied, err)
+	}
+	listed, err := database.ListRepositories(ctx, true)
+	if err != nil || len(listed) != 1 || listed[0].Repository.ID != "new" {
+		t.Fatalf("repositories = %+v err=%v", listed, err)
+	}
+}
+
+type overlappingScanInspector struct {
+	primaryRoot  string
+	firstSeen    chan struct{}
+	releaseFirst chan struct{}
+	primaryCalls atomic.Int32
+}
+
+func (i *overlappingScanInspector) Inspect(_ context.Context, candidate, rootID string) (repository.Repository, error) {
+	id := rootID
+	if rootID == i.primaryRoot {
+		call := i.primaryCalls.Add(1)
+		if call == 1 {
+			close(i.firstSeen)
+			<-i.releaseFirst
+			id = "older"
+		} else {
+			id = "newer"
+		}
+	}
+	now := time.Now().UTC()
+	return repository.Repository{
+		ID: id, WorktreePath: candidate, GitDir: filepath.Join(candidate, ".git"),
+		CommonGitDir: filepath.Join(candidate, ".git"), RootID: rootID, DisplayName: id,
+		DiscoveredAt: now, LastSeenAt: now,
+	}, nil
+}
+
+func TestOverlappingFullScansRejectOlderCompletion(t *testing.T) {
+	ctx := context.Background()
+	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "gitviewer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	rootPath := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(rootPath, "repo", ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inspector := &overlappingScanInspector{
+		primaryRoot: "root", firstSeen: make(chan struct{}), releaseFirst: make(chan struct{}),
+	}
+	server := &Server{
+		Store: database, Scanner: discovery.Scanner{Inspector: inspector, Concurrency: 1},
+		Events: NewBroker(), scans: make(map[string]*scanRecord), latestRootGeneration: make(map[string]uint64),
+	}
+	root := config.Root{ID: "root", Path: rootPath}
+	olderID := server.startScan(ctx, "all-roots", []config.Root{root}, nil, nil)
+	select {
+	case <-inspector.firstSeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("older full scan did not reach inspection")
+	}
+	newerID := server.startScan(ctx, "all-roots", []config.Root{root}, nil, nil)
+	waitForScan(t, server, newerID)
+	close(inspector.releaseFirst)
+	waitForScan(t, server, olderID)
+
+	listed, err := database.ListRepositories(ctx, true)
+	if err != nil || len(listed) != 1 || listed[0].Repository.ID != "newer" || listed[0].Repository.Stale {
+		t.Fatalf("repositories = %+v err=%v", listed, err)
+	}
+}
+
+func TestOverlappingFullAndRootScopedScansRejectOlderCompletion(t *testing.T) {
+	ctx := context.Background()
+	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "gitviewer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	primaryPath := t.TempDir()
+	secondaryPath := t.TempDir()
+	for _, rootPath := range []string{primaryPath, secondaryPath} {
+		if err := os.MkdirAll(filepath.Join(rootPath, "repo", ".git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspector := &overlappingScanInspector{
+		primaryRoot: "primary", firstSeen: make(chan struct{}), releaseFirst: make(chan struct{}),
+	}
+	server := &Server{
+		Store: database, Scanner: discovery.Scanner{Inspector: inspector, Concurrency: 1},
+		Events: NewBroker(), scans: make(map[string]*scanRecord), latestRootGeneration: make(map[string]uint64),
+	}
+	primary := config.Root{ID: "primary", Path: primaryPath}
+	secondary := config.Root{ID: "secondary", Path: secondaryPath}
+	olderID := server.startScan(ctx, "all-roots", []config.Root{primary, secondary}, nil, nil)
+	select {
+	case <-inspector.firstSeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("older full scan did not reach primary inspection")
+	}
+	newerID := server.startScan(ctx, "roots", []config.Root{primary}, nil, nil)
+	waitForScan(t, server, newerID)
+	close(inspector.releaseFirst)
+	waitForScan(t, server, olderID)
+
+	listed, err := database.ListRepositories(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[string]bool, len(listed))
+	for _, summary := range listed {
+		ids[summary.Repository.ID] = !summary.Repository.Stale
+	}
+	if len(ids) != 2 || !ids["newer"] || !ids["secondary"] || ids["older"] {
+		t.Fatalf("active repositories = %#v", ids)
+	}
+}
+
+type exactPathFailureInspector struct{}
+
+func (exactPathFailureInspector) Inspect(_ context.Context, candidate, rootID string) (repository.Repository, error) {
+	if filepath.Base(candidate) == "broken" {
+		return repository.Repository{}, fmt.Errorf("inspection failed")
+	}
+	now := time.Now().UTC()
+	id := rootID + "-" + filepath.Base(candidate)
+	return repository.Repository{
+		ID: id, WorktreePath: candidate, GitDir: filepath.Join(candidate, ".git"),
+		CommonGitDir: filepath.Join(candidate, ".git"), RootID: rootID, DisplayName: id,
+		DiscoveredAt: now, LastSeenAt: now,
+	}, nil
+}
+
+func TestExactPathFailurePreventsOnlyItsRootFromReconciling(t *testing.T) {
+	ctx := context.Background()
+	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "gitviewer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	failingPath := t.TempDir()
+	successfulPath := t.TempDir()
+	for _, path := range []string{
+		filepath.Join(failingPath, "good"), filepath.Join(failingPath, "broken"),
+		filepath.Join(successfulPath, "good"),
+	} {
+		if err := os.MkdirAll(filepath.Join(path, ".git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	record := &scanRecord{
+		ID: "exact", State: "queued", Scope: "exact-paths", CreatedAt: now,
+		Roots:       []scanRootResult{{RootID: "failing"}, {RootID: "successful"}},
+		Generations: map[string]uint64{"failing": 1, "successful": 2},
+	}
+	server := &Server{
+		Store: database, Scanner: discovery.Scanner{Inspector: exactPathFailureInspector{}},
+		Events: NewBroker(), scans: map[string]*scanRecord{record.ID: record},
+		latestRootGeneration: map[string]uint64{"failing": 1, "successful": 2},
+	}
+	server.runScan(ctx, record, []config.Root{
+		{ID: "failing", Path: failingPath}, {ID: "successful", Path: successfulPath},
+	}, nil, []exactScanPath{
+		{Root: config.Root{ID: "failing", Path: failingPath}, RelativePath: "good"},
+		{Root: config.Root{ID: "failing", Path: failingPath}, RelativePath: "broken"},
+		{Root: config.Root{ID: "successful", Path: successfulPath}, RelativePath: "good"},
+	})
+
+	listed, err := database.ListRepositories(ctx, true)
+	if err != nil || len(listed) != 1 || listed[0].Repository.ID != "successful-good" {
+		t.Fatalf("repositories = %+v err=%v", listed, err)
+	}
+	if record.State != "failed" || record.Roots[0].State != "failed" || record.Roots[1].State != "completed" {
+		t.Fatalf("scan record = %+v", record)
+	}
+	if record.Report == nil || record.Report.RootComplete("failing") || !record.Report.RootComplete("successful") {
+		t.Fatalf("report = %+v", record.Report)
+	}
+}
+
+func TestPruneScanHistoryRetainsNewestTerminalAndAllActive(t *testing.T) {
+	server := &Server{scans: make(map[string]*scanRecord)}
+	base := time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC)
+	for index := range terminalScanRetention + 2 {
+		completed := base.Add(time.Duration(index) * time.Second)
+		id := fmt.Sprintf("terminal-%03d", index)
+		server.scans[id] = &scanRecord{ID: id, State: "succeeded", CreatedAt: completed, CompletedAt: &completed}
+	}
+	server.scans["queued"] = &scanRecord{ID: "queued", State: "queued", CreatedAt: base.Add(-time.Hour)}
+	server.scans["running"] = &scanRecord{ID: "running", State: "running", CreatedAt: base.Add(-time.Hour)}
+	server.pruneScanHistory(context.Background())
+	if len(server.scans) != terminalScanRetention+2 || server.scans["queued"] == nil || server.scans["running"] == nil {
+		t.Fatalf("retained scan count = %d", len(server.scans))
+	}
+	if server.scans["terminal-000"] != nil || server.scans["terminal-001"] != nil {
+		t.Fatalf("oldest terminal scans were retained")
+	}
+}
+
+func TestPruneScanHistoryUsesStartTimeAndIDTieBreakers(t *testing.T) {
+	server := &Server{scans: make(map[string]*scanRecord)}
+	completed := time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC)
+	for _, fixture := range []struct {
+		id      string
+		started time.Time
+	}{
+		{id: "a", started: completed.Add(-2 * time.Minute)},
+		{id: "b", started: completed.Add(-time.Minute)},
+		{id: "c", started: completed.Add(-time.Minute)},
+	} {
+		started := fixture.started
+		server.scans[fixture.id] = &scanRecord{
+			ID: fixture.id, State: "succeeded", CreatedAt: started.Add(-time.Hour),
+			StartedAt: &started, CompletedAt: &completed,
+		}
+	}
+	for index := 3; index < terminalScanRetention+2; index++ {
+		finished := completed.Add(time.Duration(index) * time.Minute)
+		id := fmt.Sprintf("newer-%03d", index)
+		server.scans[id] = &scanRecord{ID: id, State: "succeeded", CreatedAt: finished, CompletedAt: &finished}
+	}
+	server.pruneScanHistory(context.Background())
+	if server.scans["a"] != nil || server.scans["b"] != nil || server.scans["c"] == nil {
+		t.Fatalf("tie-breaker retention a=%v b=%v c=%v", server.scans["a"] != nil, server.scans["b"] != nil, server.scans["c"] != nil)
 	}
 }
 

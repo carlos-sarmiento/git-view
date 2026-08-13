@@ -41,17 +41,21 @@ RUN apt-get update \
       tini \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 gitviewer \
-    && useradd --uid 10001 --gid 10001 --create-home \
-      --home-dir /home/gitviewer --shell /usr/sbin/nologin gitviewer \
-    && install -d -o gitviewer -g gitviewer /config /data /repos
+    && useradd --uid 10001 --gid 10001 --no-create-home \
+      --home-dir /runtime-home --shell /usr/sbin/nologin gitviewer \
+    && install -d -m 0755 /config /usr/share/gitviewer \
+    && install -d -m 1777 /data /repos /runtime-home
 
-ENV HOME=/home/gitviewer
-WORKDIR /home/gitviewer
+ENV HOME=/runtime-home
+WORKDIR /runtime-home
 
 COPY --from=service-build /out/gitviewer /usr/local/bin/gitviewer
-COPY --chown=gitviewer:gitviewer config.docker.example.yaml \
-  /usr/share/gitviewer/config.example.yaml
-RUN chmod 0644 /usr/share/gitviewer/config.example.yaml
+COPY config.docker.example.yaml /usr/share/gitviewer/config.example.yaml
+RUN chmod a+rx /usr/local/bin/gitviewer \
+    && chmod -R a+rX /usr/share/gitviewer \
+    && test "$(stat -c '%a' /data)" = 1777 \
+    && test "$(stat -c '%a' /repos)" = 1777 \
+    && test "$(stat -c '%a' /runtime-home)" = 1777
 
 USER 10001:10001
 EXPOSE 8080

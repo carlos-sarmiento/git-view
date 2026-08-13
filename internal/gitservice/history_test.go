@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/carlos-sarmiento/git-view/internal/gitexec"
 )
 
 func TestHistoryCommitDetailAndDiffWithRealGit(t *testing.T) {
@@ -349,6 +351,41 @@ func TestFileSourcesAndBoundsWithRealGit(t *testing.T) {
 	}
 	if _, err := fixture.service.FileWithOptions(context.Background(), fixture.repo, "../escape", FileOptions{Source: "index"}); err == nil {
 		t.Fatal("escaping index path was accepted")
+	}
+}
+
+func TestGitBlobFileUsesFileViewBoundWhenItExceedsDiffBound(t *testing.T) {
+	fixture := newServiceFixture(t)
+	content := strings.Repeat("0123456789", 20)
+	writeFixtureFile(t, fixture.repo.WorktreePath, "large.txt", content)
+	fixture.git("add", "--", "large.txt")
+	fixture.git("commit", "-m", "large file")
+	fixture.service.Runner.MaxStdout = 64
+	fixture.service.MaximumDiffBytes = 64
+	fixture.service.MaximumFileBytes = 128
+
+	for _, options := range []FileOptions{
+		{Source: "index"},
+		{Source: "revision", Revision: "HEAD"},
+	} {
+		got, err := fixture.service.FileWithOptions(context.Background(), fixture.repo, "large.txt", options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Content) != 128 || got.Content != content[:128] || !got.Truncated || got.Size != int64(len(content)) {
+			t.Fatalf("FileWithOptions(%+v) = %+v", options, got)
+		}
+	}
+
+	diffResult, err := fixture.service.Runner.Run(context.Background(), gitexec.Request{
+		Category: gitexec.Category("diff"), Repository: fixture.repo.ID, Dir: fixture.repo.WorktreePath,
+		Args: []string{"show", "--format=", "HEAD"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diffResult.Stdout) != 64 || !diffResult.StdoutTruncated {
+		t.Fatalf("diff default bound len=%d truncated=%v", len(diffResult.Stdout), diffResult.StdoutTruncated)
 	}
 }
 

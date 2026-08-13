@@ -196,7 +196,7 @@ Environment="SSH_AUTH_SOCK=%%h/.ssh/ssh_auth_sock"
 ExecStart=%s --config %s
 Restart=on-failure
 RestartSec=5s
-TimeoutStopSec=20s
+TimeoutStopSec=infinity
 
 [Install]
 WantedBy=default.target

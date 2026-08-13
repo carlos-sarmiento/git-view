@@ -85,6 +85,9 @@ func TestSetupCreatesConfigAndManagedUserService(t *testing.T) {
 	if strings.Contains(string(unit), "NoNewPrivileges=") || strings.Contains(string(unit), "PrivateTmp=") {
 		t.Fatalf("unit unexpectedly isolates the service from the user's login context:\n%s", unit)
 	}
+	if !strings.Contains(string(unit), "TimeoutStopSec=infinity\n") {
+		t.Fatalf("unit does not let GitViewer own its graceful shutdown deadline:\n%s", unit)
+	}
 	stateDirectory := filepath.Join(home, ".local", "state", "gitviewer")
 	if !strings.Contains(string(unit), "WorkingDirectory="+stateDirectory+"\n") {
 		t.Fatalf("unit does not use an unquoted working directory:\n%s", unit)

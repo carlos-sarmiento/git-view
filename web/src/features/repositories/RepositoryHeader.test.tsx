@@ -74,6 +74,55 @@ describe("RepositoryHeader publication", () => {
     expect(within(toolbar).queryByRole("button")).not.toBeInTheDocument();
   });
 
+  it("shows and retries a repository-detail failure", async () => {
+    mockRepositoryQueries();
+    vi.mocked(api.repository)
+      .mockRejectedValueOnce(new Error("repository unavailable"))
+      .mockResolvedValueOnce(repository);
+    const user = userEvent.setup();
+    renderWithClient(<RepositoryHeader repositoryId="new-repository" />);
+
+    expect(await screen.findByText("Repository details could not be loaded")).toBeInTheDocument();
+    expect(screen.getByText("repository unavailable")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("status", { name: "Loading repository toolbar" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Retry repository details" }));
+
+    expect(
+      await screen.findByRole("button", { name: "Switch repository, current new-repository" }),
+    ).toBeInTheDocument();
+    expect(api.repository).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps repository controls while a branch failure is retried", async () => {
+    mockRepositoryQueries();
+    vi.mocked(api.branches)
+      .mockRejectedValueOnce(new Error("branches unavailable"))
+      .mockResolvedValueOnce({
+        items: [
+          { name: "main", kind: "local", current: true, ahead: 0, behind: 0 },
+          { name: "feature", kind: "local", current: false, ahead: 0, behind: 0 },
+        ],
+        remotes: ["origin"],
+      });
+    const user = userEvent.setup();
+    renderWithClient(<RepositoryHeader repositoryId="new-repository" />);
+
+    expect(await screen.findByText("Branches could not be loaded")).toBeInTheDocument();
+    expect(screen.getByText("branches unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Fetch" })).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "Retry branches" }));
+    await waitFor(() => expect(api.branches).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.queryByText("Branches could not be loaded")).not.toBeInTheDocument(),
+    );
+    await user.click(screen.getByTitle("Switch or create branch"));
+    expect(screen.getByRole("menuitem", { name: /feature/ })).toBeInTheDocument();
+  });
+
   it("offers configured remotes before any remote-tracking refs exist", async () => {
     mockRepositoryQueries();
     const user = userEvent.setup();

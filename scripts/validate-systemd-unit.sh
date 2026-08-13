@@ -34,16 +34,16 @@ state_dir="${HOME}/.local/state/gitviewer"
 backup=""
 created_state=false
 if [[ -e "${target}" ]]; then
-  backup="$(mktemp)"
-  cp -a -- "${target}" "${backup}"
+  backup="$(mktemp --tmpdir="$(dirname -- "${target}")" .gitviewer.validate.XXXXXX)"
+  rm -f -- "${backup}"
+  mv -- "${target}" "${backup}"
 fi
 if [[ ! -d "${state_dir}" ]]; then
   created_state=true
 fi
 cleanup() {
   if [[ -n "${backup}" ]]; then
-    install -m 0755 "${backup}" "${target}"
-    rm -f -- "${backup}"
+    mv -f -- "${backup}" "${target}"
   else
     rm -f -- "${target}"
   fi

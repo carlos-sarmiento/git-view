@@ -20,11 +20,42 @@ type OperationSummary struct {
 const interruptedOperationMessage = "service restarted before operation completed; refresh repository state before retrying"
 
 func (s *Store) SaveOperation(ctx context.Context, record operations.Record) error {
+	if err := saveOperation(ctx, s.db, record); err != nil {
+		return fmt.Errorf("save operation %q: %w", record.ID, err)
+	}
+	return nil
+}
+
+// SaveOperations atomically persists a set of operation records. It is used
+// when multiple queued phases must become externally visible together or not
+// at all.
+func (s *Store) SaveOperations(ctx context.Context, records []operations.Record) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin operation batch: %w", err)
+	}
+	defer tx.Rollback()
+	for _, record := range records {
+		if err := saveOperation(ctx, tx, record); err != nil {
+			return fmt.Errorf("save operation %q in batch: %w", record.ID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit operation batch: %w", err)
+	}
+	return nil
+}
+
+type operationExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func saveOperation(ctx context.Context, executor operationExecutor, record operations.Record) error {
 	parameters := record.Parameters
 	if len(parameters) == 0 {
 		parameters = json.RawMessage(`{}`)
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := executor.ExecContext(ctx, `
 		INSERT INTO operations (
 			id, repository_id, common_git_dir, kind, parameters_json, state,
 			created_at, started_at, completed_at, display_command, stdout, stderr,
@@ -51,10 +82,7 @@ func (s *Store) SaveOperation(ctx context.Context, record operations.Record) err
 		record.FailureCategory, snapshotJSON(record.StateBefore), snapshotJSON(record.StateAfter),
 		record.FollowUpRequired, record.Cancellable,
 	)
-	if err != nil {
-		return fmt.Errorf("save operation %q: %w", record.ID, err)
-	}
-	return nil
+	return err
 }
 
 func (s *Store) ListOperations(ctx context.Context, limit int) ([]operations.Record, error) {

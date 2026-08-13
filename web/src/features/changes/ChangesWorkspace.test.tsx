@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
 import { getMockRepository, mockDiff, mockStatus } from "../../api/mock";
@@ -36,6 +36,35 @@ describe("ChangesWorkspace commit panel", () => {
     expect(loading).toHaveTextContent("Loading");
     expect(loading.querySelector(".button-spinner")).toBeInTheDocument();
     expect(within(changeList).queryByText("Working tree clean")).not.toBeInTheDocument();
+  });
+
+  it("shows a retryable status error instead of a clean working tree", async () => {
+    vi.mocked(api.status)
+      .mockRejectedValueOnce(new Error("status unavailable"))
+      .mockResolvedValueOnce({ ...mockStatus, repositoryId: "gitviewer", files: [] });
+    renderWithClient(<ChangesWorkspace repositoryId="gitviewer" />);
+
+    expect(await screen.findByText("Pending changes could not be loaded")).toBeInTheDocument();
+    expect(screen.getByText("status unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("Working tree clean")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading pending changes" }));
+
+    await waitFor(() => expect(api.status).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Working tree clean")).toBeInTheDocument();
+    expect(screen.queryByText("Pending changes could not be loaded")).not.toBeInTheDocument();
+  });
+
+  it("shows the clean-tree message after a successful empty status response", async () => {
+    vi.mocked(api.status).mockResolvedValue({
+      ...mockStatus,
+      repositoryId: "gitviewer",
+      files: [],
+    });
+    renderWithClient(<ChangesWorkspace repositoryId="gitviewer" />);
+
+    expect(await screen.findByText("Working tree clean")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("starts as a right rail and can expand without replacing workspace panes", async () => {

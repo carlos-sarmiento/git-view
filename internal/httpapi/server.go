@@ -43,6 +43,9 @@ type Server struct {
 
 	scansMu              sync.RWMutex
 	scans                map[string]*scanRecord
+	scanGenerationMu     sync.Mutex
+	latestRootGeneration map[string]uint64
+	nextRootGeneration   uint64
 	watchMu              sync.Mutex
 	watched              map[string]string
 	watchHealth          map[string]bool
@@ -57,7 +60,10 @@ type Server struct {
 	operationUnsubscribe func()
 }
 
-const repositoryStatusCacheTTL = time.Minute
+const (
+	repositoryStatusCacheTTL = time.Minute
+	terminalScanRetention    = 500
+)
 
 type repositoryStatusCacheEntry struct {
 	status    gitservice.Status
@@ -85,6 +91,7 @@ type scanRecord struct {
 	Skips       []scanSkip        `json:"skips,omitempty"`
 	Errors      []scanAPIError    `json:"errors,omitempty"`
 	Report      *discovery.Report `json:"-"`
+	Generations map[string]uint64 `json:"-"`
 }
 
 type scanCounters struct {
@@ -140,10 +147,11 @@ func New(config config.Config, database *store.Store, scanner discovery.Scanner,
 		Config: config, Store: database, Scanner: scanner, Git: git, Operations: operationManager,
 		Events: NewBroker(), Poller: watcher.NewPoller(pollInterval), Version: version,
 		scans: make(map[string]*scanRecord), watched: make(map[string]string), watchHealth: make(map[string]bool),
-		lastInvalidation: make(map[string]time.Time),
-		statusCache:      make(map[string]repositoryStatusCacheEntry),
-		statusInFlight:   make(map[string]*repositoryStatusCall),
-		watchCtx:         watchCtx, watchCancel: watchCancel,
+		lastInvalidation:     make(map[string]time.Time),
+		statusCache:          make(map[string]repositoryStatusCacheEntry),
+		statusInFlight:       make(map[string]*repositoryStatusCall),
+		latestRootGeneration: make(map[string]uint64),
+		watchCtx:             watchCtx, watchCancel: watchCancel,
 	}
 	server.statusReader = server.Git.Status
 	server.restoreScans(context.Background())
@@ -157,12 +165,20 @@ func New(config config.Config, database *store.Store, scanner discovery.Scanner,
 		server.operationUnsubscribe = unsubscribe
 		go func() {
 			for event := range channel {
-				server.invalidateRepositoryStatus(event.Operation.RepositoryID)
-				server.Events.Publish("operation", event.Operation.RepositoryID, event)
+				server.forwardOperationEvent(event)
 			}
 		}()
 	}
 	return server
+}
+
+func (s *Server) forwardOperationEvent(event operations.Event) {
+	if event.Type == operations.EventResync {
+		s.Events.Publish("resync", "", nil)
+		return
+	}
+	s.invalidateRepositoryStatus(event.Operation.RepositoryID)
+	s.Events.Publish("operation", event.Operation.RepositoryID, event)
 }
 
 func (s *Server) Close() {
@@ -393,10 +409,21 @@ func (s *Server) getScan(w http.ResponseWriter, r *http.Request) {
 func (s *Server) startScan(ctx context.Context, scope string, roots []config.Root, exclusions []config.Exclusion, exactPaths []exactScanPath) string {
 	now := time.Now().UTC()
 	id := fmt.Sprintf("scan_%d", now.UnixNano())
-	record := &scanRecord{ID: id, State: "queued", Scope: scope, CreatedAt: now, Roots: make([]scanRootResult, len(roots))}
+	record := &scanRecord{
+		ID: id, State: "queued", Scope: scope, CreatedAt: now,
+		Roots: make([]scanRootResult, len(roots)), Generations: make(map[string]uint64, len(roots)),
+	}
+	s.scanGenerationMu.Lock()
+	if s.latestRootGeneration == nil {
+		s.latestRootGeneration = make(map[string]uint64)
+	}
 	for index, root := range roots {
 		record.Roots[index] = scanRootResult{RootID: root.ID, State: "queued"}
+		s.nextRootGeneration++
+		record.Generations[root.ID] = s.nextRootGeneration
+		s.latestRootGeneration[root.ID] = s.nextRootGeneration
 	}
+	s.scanGenerationMu.Unlock()
 	s.scansMu.Lock()
 	s.scans[id] = record
 	queued := cloneScanRecord(record, now)
@@ -499,8 +526,10 @@ func (s *Server) runScan(ctx context.Context, record *scanRecord, roots []config
 
 	report := discovery.Report{ID: record.ID, StartedAt: started}
 	var scanErr error
+	rootFailures := make(map[string]error)
+	reconciledAny := false
 	if record.Scope == "exact-paths" {
-		s.runExactPathScan(ctx, record, exactPaths, &report)
+		rootFailures = s.runExactPathScan(ctx, record, exactPaths, &report)
 		if ctx.Err() != nil {
 			scanErr = ctx.Err()
 		}
@@ -513,14 +542,18 @@ func (s *Server) runScan(ctx context.Context, record *scanRecord, roots []config
 			s.updateScan(record, func(current *scanRecord) { current.Roots[index].State = "scanning" })
 			rootReport, err := s.Scanner.Scan(ctx, []config.Root{root}, exclusions)
 			mergeDiscoveryReport(&report, rootReport)
+			rootErr := err
+			if rootErr == nil && !rootReport.RootComplete(root.ID) {
+				rootErr = fmt.Errorf("repository root scan was incomplete")
+			}
 			s.updateScan(record, func(current *scanRecord) {
 				current.Counters.DirectoriesVisited = report.DirectoriesVisited
 				current.Counters.CandidatesValidated = report.CandidatesValidated
 				current.Skips = s.scanSkips(report.Excluded)
 				current.Errors = s.scanErrors(report.Errors)
-				if err != nil {
+				if rootErr != nil {
 					current.Roots[index].State = "failed"
-					current.Roots[index].Message = err.Error()
+					current.Roots[index].Message = rootErr.Error()
 				} else {
 					current.Roots[index].State = "completed"
 				}
@@ -529,31 +562,50 @@ func (s *Server) runScan(ctx context.Context, record *scanRecord, roots []config
 				scanErr = err
 				break
 			}
+			if rootErr != nil {
+				rootFailures[root.ID] = rootErr
+				continue
+			}
+			rootRepositories := repositoriesForRoot(rootReport.Repositories, root.ID)
+			reconciled, applied, reconcileErr := s.reconcileRootSnapshot(record, root.ID, rootRepositories, true)
+			if reconcileErr != nil {
+				scanErr = reconcileErr
+				rootFailures[root.ID] = reconcileErr
+				s.updateScan(record, func(current *scanRecord) {
+					current.Roots[index].State = "failed"
+					current.Roots[index].Message = reconcileErr.Error()
+				})
+				break
+			}
+			if applied {
+				reconciledAny = true
+				s.addReconcileCounters(record, reconciled)
+			}
 		}
 	}
 
 	completed := time.Now().UTC()
 	report.CompletedAt = completed
 	report.Cancelled = errors.Is(scanErr, context.Canceled) || errors.Is(scanErr, context.DeadlineExceeded)
-	if scanErr == nil {
-		rootIDs := make([]string, 0, len(roots))
-		if record.Scope != "exact-paths" {
-			for _, root := range roots {
-				rootIDs = append(rootIDs, root.ID)
+	if scanErr == nil && record.Scope == "exact-paths" {
+		for _, root := range roots {
+			if _, failed := rootFailures[root.ID]; failed {
+				continue
+			}
+			rootRepositories := repositoriesForRoot(report.Repositories, root.ID)
+			reconciled, applied, err := s.reconcileRootSnapshot(record, root.ID, rootRepositories, false)
+			if err != nil {
+				scanErr = err
+				break
+			}
+			if applied {
+				reconciledAny = true
+				s.addReconcileCounters(record, reconciled)
 			}
 		}
-		reconciled, err := s.Store.ReconcileRepositories(context.Background(), rootIDs, report.Repositories)
-		if err != nil {
-			scanErr = err
-		} else {
-			s.updateScan(record, func(current *scanRecord) {
-				current.Counters.RepositoriesAdded = reconciled.Added
-				current.Counters.RepositoriesChanged = reconciled.Updated
-				current.Counters.RepositoriesUnchanged = reconciled.Unchanged
-				current.Counters.RepositoriesStale = reconciled.Stale
-			})
-			s.pruneStaleWatchers(context.Background())
-		}
+	}
+	if reconciledAny {
+		s.pruneStaleWatchers(context.Background())
 	}
 
 	s.updateScan(record, func(current *scanRecord) {
@@ -568,24 +620,65 @@ func (s *Server) runScan(ctx context.Context, record *scanRecord, roots []config
 		case report.Cancelled:
 			current.State = "cancelled"
 			current.Cancelled = true
-		case scanErr != nil:
+		case scanErr != nil || len(rootFailures) > 0:
 			current.State = "failed"
-			current.Errors = append(current.Errors, scanAPIError{RootID: firstScanRootID(current), Message: scanErr.Error()})
+			if scanErr != nil {
+				current.Errors = append(current.Errors, scanAPIError{RootID: firstScanRootID(current), Message: scanErr.Error()})
+			}
 		default:
 			current.State = "succeeded"
 		}
 	})
+	s.pruneScanHistory(context.Background())
 }
 
-func (s *Server) runExactPathScan(ctx context.Context, record *scanRecord, exactPaths []exactScanPath, report *discovery.Report) {
+func repositoriesForRoot(repositories []repository.Repository, rootID string) []repository.Repository {
+	filtered := make([]repository.Repository, 0)
+	for _, repo := range repositories {
+		if repo.RootID == rootID {
+			filtered = append(filtered, repo)
+		}
+	}
+	return filtered
+}
+
+func (s *Server) reconcileRootSnapshot(record *scanRecord, rootID string, repositories []repository.Repository, authoritative bool) (store.ReconcileResult, bool, error) {
+	generation := record.Generations[rootID]
+	s.scanGenerationMu.Lock()
+	defer s.scanGenerationMu.Unlock()
+	if generation == 0 || generation < s.latestRootGeneration[rootID] {
+		return store.ReconcileResult{}, false, nil
+	}
+	var scannedRootIDs []string
+	if authoritative {
+		scannedRootIDs = []string{rootID}
+	}
+	result, err := s.Store.ReconcileRepositories(context.Background(), scannedRootIDs, repositories)
+	if err != nil {
+		return store.ReconcileResult{}, false, err
+	}
+	return result, true, nil
+}
+
+func (s *Server) addReconcileCounters(record *scanRecord, reconciled store.ReconcileResult) {
+	s.updateScan(record, func(current *scanRecord) {
+		current.Counters.RepositoriesAdded += reconciled.Added
+		current.Counters.RepositoriesChanged += reconciled.Updated
+		current.Counters.RepositoriesUnchanged += reconciled.Unchanged
+		current.Counters.RepositoriesStale += reconciled.Stale
+	})
+}
+
+func (s *Server) runExactPathScan(ctx context.Context, record *scanRecord, exactPaths []exactScanPath, report *discovery.Report) map[string]error {
 	rootIndexes := make(map[string]int, len(record.Roots))
 	for index, root := range record.Roots {
 		rootIndexes[root.RootID] = index
 	}
+	rootFailures := make(map[string]error)
 	seenRepositories := make(map[string]struct{})
 	for _, exact := range exactPaths {
 		if ctx.Err() != nil {
-			return
+			return rootFailures
 		}
 		index := rootIndexes[exact.Root.ID]
 		s.updateScan(record, func(current *scanRecord) { current.Roots[index].State = "scanning" })
@@ -594,6 +687,7 @@ func (s *Server) runExactPathScan(ctx context.Context, record *scanRecord, exact
 		report.CandidatesValidated++
 		if err != nil {
 			report.Errors = append(report.Errors, discovery.ScanError{RootID: exact.Root.ID, Path: path, Error: err.Error()})
+			rootFailures[exact.Root.ID] = err
 		} else if _, duplicate := seenRepositories[repo.ID]; !duplicate {
 			seenRepositories[repo.ID] = struct{}{}
 			report.Repositories = append(report.Repositories, repo)
@@ -604,12 +698,26 @@ func (s *Server) runExactPathScan(ctx context.Context, record *scanRecord, exact
 		})
 	}
 	for index := range record.Roots {
-		s.updateScan(record, func(current *scanRecord) { current.Roots[index].State = "completed" })
+		rootID := record.Roots[index].RootID
+		s.updateScan(record, func(current *scanRecord) {
+			if err, failed := rootFailures[rootID]; failed {
+				current.Roots[index].State = "failed"
+				current.Roots[index].Message = err.Error()
+			} else {
+				current.Roots[index].State = "completed"
+			}
+		})
 	}
+	for rootID := range rootFailures {
+		report.IncompleteRoots = append(report.IncompleteRoots, rootID)
+	}
+	sort.Strings(report.IncompleteRoots)
+	return rootFailures
 }
 
 func mergeDiscoveryReport(destination *discovery.Report, source discovery.Report) {
 	destination.RootsScanned = append(destination.RootsScanned, source.RootsScanned...)
+	destination.IncompleteRoots = append(destination.IncompleteRoots, source.IncompleteRoots...)
 	destination.DirectoriesVisited += source.DirectoriesVisited
 	destination.CandidatesValidated += source.CandidatesValidated
 	destination.Repositories = append(destination.Repositories, source.Repositories...)
@@ -673,6 +781,7 @@ func (s *Server) finishFailedScan(record *scanRecord, scanErr error) {
 		current.CompletedAt = &completed
 		current.Errors = append(current.Errors, scanAPIError{RootID: firstScanRootID(current), Message: scanErr.Error()})
 	})
+	s.pruneScanHistory(context.Background())
 }
 
 func firstScanRootID(record *scanRecord) string {
@@ -703,7 +812,7 @@ func (s *Server) restoreScans(ctx context.Context) {
 	if s.Store == nil {
 		return
 	}
-	persisted, err := s.Store.ListScans(ctx, 100)
+	persisted, err := s.Store.ListRetainedScans(ctx, terminalScanRetention)
 	if err != nil {
 		slog.Error("restore scan reports", "error", err)
 		return
@@ -737,6 +846,49 @@ func (s *Server) restoreScans(ctx context.Context) {
 		copy := record
 		s.scans[record.ID] = &copy
 	}
+	s.pruneScanHistory(ctx)
+}
+
+func (s *Server) pruneScanHistory(ctx context.Context) {
+	if s.Store != nil {
+		if _, err := s.Store.PruneScans(ctx, terminalScanRetention); err != nil {
+			slog.Error("prune scan history", "error", err)
+		}
+	}
+	s.scansMu.Lock()
+	defer s.scansMu.Unlock()
+	terminal := make([]*scanRecord, 0, len(s.scans))
+	for _, record := range s.scans {
+		if !store.ScanIsActive(record.State) {
+			terminal = append(terminal, record)
+		}
+	}
+	sort.Slice(terminal, func(i, j int) bool {
+		left, right := terminalScanOrderTime(terminal[i]), terminalScanOrderTime(terminal[j])
+		if left.Equal(right) {
+			leftStarted, rightStarted := scanStartedAt(terminal[i]), scanStartedAt(terminal[j])
+			if leftStarted.Equal(rightStarted) {
+				return terminal[i].ID > terminal[j].ID
+			}
+			return leftStarted.After(rightStarted)
+		}
+		return left.After(right)
+	})
+	if len(terminal) > terminalScanRetention {
+		for _, record := range terminal[terminalScanRetention:] {
+			delete(s.scans, record.ID)
+		}
+	}
+}
+
+func terminalScanOrderTime(record *scanRecord) time.Time {
+	if record.CompletedAt != nil {
+		return *record.CompletedAt
+	}
+	if record.StartedAt != nil {
+		return *record.StartedAt
+	}
+	return record.CreatedAt
 }
 
 func scanStartedAt(record *scanRecord) time.Time {
@@ -751,6 +903,12 @@ func cloneScanRecord(record *scanRecord, now time.Time) scanRecord {
 	copy.Roots = append([]scanRootResult(nil), record.Roots...)
 	copy.Skips = append([]scanSkip(nil), record.Skips...)
 	copy.Errors = append([]scanAPIError(nil), record.Errors...)
+	if record.Generations != nil {
+		copy.Generations = make(map[string]uint64, len(record.Generations))
+		for rootID, generation := range record.Generations {
+			copy.Generations[rootID] = generation
+		}
+	}
 	if copy.StartedAt != nil {
 		started := *copy.StartedAt
 		copy.StartedAt = &started

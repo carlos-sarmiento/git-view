@@ -323,12 +323,18 @@ function ChangeGroup({
 export function ChangeList({
   files,
   loading = false,
+  statusError,
+  retryingStatus = false,
+  onRetryStatus,
   onAction,
   error,
   pendingAction,
 }: {
   files: FileChange[];
   loading?: boolean;
+  statusError?: Error | null;
+  retryingStatus?: boolean;
+  onRetryStatus?: () => void;
   onAction: (kind: string, path?: string, scope?: ChangeScope) => void;
   error?: Error | null;
   pendingAction?: string | null;
@@ -371,6 +377,24 @@ export function ChangeList({
           ]}
         />
       </header>
+      {statusError && (
+        <div className="operation-state-banner" role="alert">
+          <ShieldAlert size={15} aria-hidden="true" />
+          <span>
+            <strong>Pending changes could not be loaded</strong>
+            <small>{statusError.message}</small>
+          </span>
+          <button
+            type="button"
+            aria-label="Retry loading pending changes"
+            aria-busy={retryingStatus || undefined}
+            disabled={retryingStatus}
+            onClick={onRetryStatus}
+          >
+            {retryingStatus ? "Retrying…" : "Retry"}
+          </button>
+        </div>
+      )}
       <ActionError error={error ?? null} title="Git action could not be queued" />
       {conflicts.length > 0 && (
         <div className="operation-state-banner">
@@ -408,7 +432,7 @@ export function ChangeList({
           disabled={Boolean(pendingAction)}
         />
       )}
-      {!files.length && (
+      {!files.length && !statusError && (
         <div className="changes-clean">
           <FilePlus2 size={22} />
           <strong>Working tree clean</strong>

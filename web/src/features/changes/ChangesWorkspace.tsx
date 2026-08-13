@@ -17,7 +17,13 @@ import { CommitPanel } from "./CommitPanel";
 import { DiffViewer } from "./DiffViewer";
 
 export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
-  const { data: status, isLoading: statusLoading } = useRepositoryStatus(repositoryId);
+  const {
+    data: status,
+    error: statusError,
+    isLoading: statusLoading,
+    isFetching: statusFetching,
+    refetch: refetchStatus,
+  } = useRepositoryStatus(repositoryId);
   const { data: repository } = useRepository(repositoryId);
   const operation = useRunOperation(repositoryId);
   const previewDiscard = usePreviewDiscard(repositoryId);
@@ -76,6 +82,9 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
           <ChangeList
             files={files}
             loading={statusLoading && !status}
+            statusError={statusError}
+            retryingStatus={statusFetching && Boolean(statusError)}
+            onRetryStatus={() => void refetchStatus()}
             onAction={onAction}
             error={actionError}
             pendingAction={

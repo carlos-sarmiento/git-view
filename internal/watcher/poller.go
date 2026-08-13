@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -180,7 +181,7 @@ func (p *Poller) WatchShared(parent context.Context, repositoryID, worktreePath,
 				}
 				if budget != nil && event.Op&fsnotify.Create != 0 && shouldWatchCreatedDirectory(event.Name, worktreePath) {
 					if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-						_ = addWatchTree(budget, event.Name, true)
+						_ = addWatchTree(budget, event.Name, true, newWorktreeRelevance(worktreePath))
 					}
 				}
 				schedule("filesystem_change")
@@ -241,7 +242,7 @@ func (p *Poller) ActiveCount() int {
 	return len(p.active)
 }
 
-var managedWorktreeDirectories = map[string]struct{}{
+var genericWorktreeDirectories = map[string]struct{}{
 	"node_modules":    {},
 	".pnpm-store":     {},
 	".yarn":           {},
@@ -264,11 +265,80 @@ var managedWorktreeDirectories = map[string]struct{}{
 	"vcpkg_installed": {},
 }
 
-func isManagedWorktreeDirectory(name string) bool {
-	if _, skip := managedWorktreeDirectories[name]; skip {
+func isGenericWorktreeDirectory(name string) bool {
+	if _, candidate := genericWorktreeDirectories[name]; candidate {
 		return true
 	}
 	return strings.HasPrefix(name, "cmake-build-")
+}
+
+// worktreeRelevance uses Git's index and ignore rules to decide whether a
+// generically named directory is safe to prune. If either inspection cannot be
+// completed, the directory is included so watcher correctness fails open.
+type worktreeRelevance struct {
+	worktree           string
+	trackedDirectories map[string]struct{}
+	trackedKnown       bool
+	ignored            map[string]ignoreDecision
+}
+
+type ignoreDecision struct {
+	ignored bool
+	known   bool
+}
+
+func newWorktreeRelevance(worktree string) *worktreeRelevance {
+	relevance := &worktreeRelevance{
+		worktree:           worktree,
+		trackedDirectories: make(map[string]struct{}),
+		ignored:            make(map[string]ignoreDecision),
+	}
+	output, err := runRelevanceGit(worktree, "ls-files", "-z", "--cached")
+	if err != nil {
+		return relevance
+	}
+	relevance.trackedKnown = true
+	for _, raw := range strings.Split(string(output), "\x00") {
+		path := filepath.Clean(filepath.FromSlash(raw))
+		if raw == "" || path == "." || filepath.IsAbs(path) {
+			continue
+		}
+		for current := path; current != "."; current = filepath.Dir(current) {
+			relevance.trackedDirectories[filepath.ToSlash(current)] = struct{}{}
+		}
+	}
+	return relevance
+}
+
+func runRelevanceGit(worktree string, args ...string) ([]byte, error) {
+	command := exec.Command("git", args...)
+	command.Dir = worktree
+	command.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+	return command.Output()
+}
+
+func (r *worktreeRelevance) shouldPrune(path string) bool {
+	if r == nil || !r.trackedKnown {
+		return false
+	}
+	relative, err := filepath.Rel(r.worktree, path)
+	if err != nil || relative == "." || relative == ".." || filepath.IsAbs(relative) || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return false
+	}
+	relative = filepath.ToSlash(relative)
+	if _, tracked := r.trackedDirectories[relative]; tracked {
+		return false
+	}
+	if decision, cached := r.ignored[relative]; cached {
+		return decision.known && decision.ignored
+	}
+	_, err = runRelevanceGit(r.worktree, "check-ignore", "-q", "--", relative)
+	decision := ignoreDecision{known: err == nil, ignored: err == nil}
+	if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
+		decision = ignoreDecision{known: true}
+	}
+	r.ignored[relative] = decision
+	return decision.known && decision.ignored
 }
 
 // maxNativeWatches caps the number of native filesystem watches a single
@@ -299,7 +369,7 @@ func (b *watchBudget) add(path string) (capped bool, err error) {
 }
 
 func addRepositoryWatches(budget *watchBudget, worktreePath, gitDir, commonGitDir string) error {
-	if err := addWatchTree(budget, worktreePath, true); err != nil {
+	if err := addWatchTree(budget, worktreePath, true, newWorktreeRelevance(worktreePath)); err != nil {
 		return err
 	}
 	gitDirectories := []string{gitDir, commonGitDir}
@@ -315,7 +385,7 @@ func addRepositoryWatches(budget *watchBudget, worktreePath, gitDir, commonGitDi
 		}
 		for _, relative := range []string{"refs", "rebase-merge", "rebase-apply"} {
 			path := filepath.Join(directory, relative)
-			if err := addWatchTree(budget, path, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err := addWatchTree(budget, path, false, nil); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 		}
@@ -323,7 +393,7 @@ func addRepositoryWatches(budget *watchBudget, worktreePath, gitDir, commonGitDi
 	return nil
 }
 
-func addWatchTree(budget *watchBudget, root string, pruneManaged bool) error {
+func addWatchTree(budget *watchBudget, root string, pruneManaged bool, relevance *worktreeRelevance) error {
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -336,7 +406,7 @@ func addWatchTree(budget *watchBudget, root string, pruneManaged bool) error {
 				return filepath.SkipDir
 			}
 			if pruneManaged {
-				if isManagedWorktreeDirectory(entry.Name()) {
+				if isGenericWorktreeDirectory(entry.Name()) && relevance.shouldPrune(path) {
 					return filepath.SkipDir
 				}
 				if repositoryMarkerExists(path) {
@@ -360,27 +430,18 @@ func shouldWatchCreatedDirectory(path, worktreePath string) bool {
 	if err != nil || relative == "." || relative == ".." || filepath.IsAbs(relative) {
 		return false
 	}
-	for _, part := range splitPath(relative) {
+	relevance := newWorktreeRelevance(worktreePath)
+	current := worktreePath
+	for _, part := range strings.Split(filepath.Clean(relative), string(filepath.Separator)) {
+		current = filepath.Join(current, part)
 		if part == ".git" {
 			return false
 		}
-		if isManagedWorktreeDirectory(part) {
+		if isGenericWorktreeDirectory(part) && relevance.shouldPrune(current) {
 			return false
 		}
 	}
 	return true
-}
-
-func splitPath(path string) []string {
-	parts := make([]string, 0, 4)
-	for path != "." && path != string(filepath.Separator) {
-		directory, name := filepath.Split(path)
-		if name != "" {
-			parts = append(parts, name)
-		}
-		path = filepath.Clean(directory)
-	}
-	return parts
 }
 
 func repositoryMarkerExists(path string) bool {
@@ -390,6 +451,7 @@ func repositoryMarkerExists(path string) bool {
 
 func fingerprint(worktreePath string, gitDirectories ...string) (uint64, error) {
 	hash := fnv.New64a()
+	relevance := newWorktreeRelevance(worktreePath)
 	writeEntry := func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -423,7 +485,7 @@ func fingerprint(worktreePath string, gitDirectories ...string) (uint64, error) 
 		if path == worktreePath || !entry.IsDir() {
 			return nil
 		}
-		if isManagedWorktreeDirectory(entry.Name()) {
+		if isGenericWorktreeDirectory(entry.Name()) && relevance.shouldPrune(path) {
 			return filepath.SkipDir
 		}
 		if repositoryMarkerExists(path) {

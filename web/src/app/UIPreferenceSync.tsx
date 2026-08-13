@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { api } from "../api/client";
 import { normalizeUIPreferences } from "./preferences";
 import { syncedPreferencesFromState, useUIStore } from "./store";
@@ -6,36 +6,12 @@ import { syncedPreferencesFromState, useUIStore } from "./store";
 const saveDebounceMs = 500;
 
 export function UIPreferenceSync() {
-  const [ready, setReady] = useState(false);
-  const seedServer = useRef(false);
-
   useEffect(() => {
     let active = true;
-    void api
-      .uiPreferences()
-      .then((record) => {
-        if (!active) return;
-        if (record) {
-          const current = syncedPreferencesFromState(useUIStore.getState());
-          useUIStore
-            .getState()
-            .applySyncedPreferences(normalizeUIPreferences(record.value, current));
-        } else {
-          seedServer.current = true;
-        }
-        setReady(true);
-      })
-      .catch(() => {
-        if (active) setReady(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!ready) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let hydrating = true;
+    let localChanged = false;
+    let applyingServerValue = false;
     let previous = JSON.stringify(syncedPreferencesFromState(useUIStore.getState()));
     const scheduleSave = (value: ReturnType<typeof syncedPreferencesFromState>) => {
       clearTimeout(timer);
@@ -44,23 +20,49 @@ export function UIPreferenceSync() {
       }, saveDebounceMs);
     };
 
-    if (seedServer.current) {
-      seedServer.current = false;
-      scheduleSave(syncedPreferencesFromState(useUIStore.getState()));
-    }
-
     const unsubscribe = useUIStore.subscribe((state) => {
       const value = syncedPreferencesFromState(state);
       const serialized = JSON.stringify(value);
       if (serialized === previous) return;
       previous = serialized;
+      if (applyingServerValue) return;
+      if (hydrating) {
+        localChanged = true;
+        return;
+      }
       scheduleSave(value);
     });
+
+    void api
+      .uiPreferences()
+      .then((record) => {
+        if (!active) return;
+        hydrating = false;
+        if (localChanged) {
+          scheduleSave(syncedPreferencesFromState(useUIStore.getState()));
+          return;
+        }
+        if (!record) {
+          scheduleSave(syncedPreferencesFromState(useUIStore.getState()));
+          return;
+        }
+        const current = syncedPreferencesFromState(useUIStore.getState());
+        applyingServerValue = true;
+        useUIStore.getState().applySyncedPreferences(normalizeUIPreferences(record.value, current));
+        applyingServerValue = false;
+        previous = JSON.stringify(syncedPreferencesFromState(useUIStore.getState()));
+      })
+      .catch(() => {
+        if (!active) return;
+        hydrating = false;
+      });
+
     return () => {
+      active = false;
       clearTimeout(timer);
       unsubscribe();
     };
-  }, [ready]);
+  }, []);
 
   return null;
 }

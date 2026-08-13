@@ -190,6 +190,7 @@ func validate(raw rawConfig, access func(string, uint32) error) (Config, error) 
 	}
 
 	seenRootIDs := make(map[string]struct{})
+	seenRootPaths := make(map[string]string)
 	rootPaths := make(map[string]string)
 	if raw.RepositoryRoots != nil {
 		for i := range *raw.RepositoryRoots {
@@ -223,6 +224,14 @@ func validate(raw rawConfig, access func(string, uint32) error) (Config, error) 
 				continue
 			}
 			root.Path = filepath.Clean(canonical)
+			if existingID, exists := seenRootPaths[root.Path]; exists && existingID != root.ID {
+				problems = append(problems, fmt.Sprintf(
+					"repository root IDs %q and %q resolve to the same canonical path %q",
+					existingID, root.ID, root.Path,
+				))
+			} else {
+				seenRootPaths[root.Path] = root.ID
+			}
 			rootPaths[root.ID] = root.Path
 		}
 	}

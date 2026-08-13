@@ -236,6 +236,10 @@ function clearPendingOptimisticChange(repositoryId: string) {
   else pendingOptimisticChangeCounts.delete(repositoryId);
 }
 
+export function clearPendingOptimisticChanges() {
+  pendingOptimisticChangeCounts.clear();
+}
+
 export function hasPendingOptimisticChange(repositoryId: string) {
   return (pendingOptimisticChangeCounts.get(repositoryId) ?? 0) > 0;
 }
@@ -500,31 +504,36 @@ export function useRealtimeInvalidation() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.scans });
       void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
     });
-    // Native EventSource auto-reconnects, but events emitted during the gap are
-    // lost. The first `open` is the initial connect; any later one is a reconnect
-    // that must resynchronize cached reads (skipping status for repositories with
-    // a pending optimistic change, which the terminal event still owns).
-    let connected = false;
-    source.addEventListener("open", () => {
-      if (!connected) {
-        connected = true;
-        return;
-      }
+    const resynchronize = () => {
+      // A resync means the event stream can no longer prove which optimistic
+      // operations completed. Remove every guard before invalidation so no stale
+      // optimistic status can suppress the authoritative refetch.
+      clearPendingOptimisticChanges();
       void queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
       void queryClient.invalidateQueries({ queryKey: queryKeys.operations });
       void queryClient.invalidateQueries({ queryKey: queryKeys.scans });
       void queryClient.invalidateQueries({
         predicate: (query) => {
           const key = query.queryKey;
-          if (!Array.isArray(key) || key.length < 2) return false;
-          const [name, repositoryId] = key as [unknown, unknown];
-          if (!repositoryScopedQueryNames.has(name as string)) return false;
-          if (name === "status" && typeof repositoryId === "string") {
-            return !hasPendingOptimisticChange(repositoryId);
-          }
-          return true;
+          return (
+            Array.isArray(key) &&
+            key.length >= 2 &&
+            repositoryScopedQueryNames.has(key[0] as string)
+          );
         },
       });
+    };
+    source.addEventListener("resync", resynchronize);
+    // Native EventSource auto-reconnects. The first `open` is the initial
+    // connection; any later one rebuilds authoritative state in case the
+    // disconnect happened before the server could provide replay or resync.
+    let connected = false;
+    source.addEventListener("open", () => {
+      if (!connected) {
+        connected = true;
+        return;
+      }
+      resynchronize();
     });
     source.addEventListener("error", () => {
       // Native EventSource retries automatically; surface for diagnostics only.

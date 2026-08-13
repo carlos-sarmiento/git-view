@@ -25,6 +25,9 @@ const (
 // goroutine behind an overloaded worker.
 var ErrQueueFull = errors.New("operation queue is full")
 
+// ErrManagerClosed is returned by every admission path once shutdown starts.
+var ErrManagerClosed = errors.New("operation manager is closed")
+
 // queueDepth bounds the number of operations that may be pending for a single
 // common Git directory before Enqueue rejects new work.
 const queueDepth = 128
@@ -37,6 +40,15 @@ const maxRetainedTerminalRecords = 1024
 // defaultSnapshotTimeout bounds a single repository-state capture so a hung Git
 // invocation cannot wedge a per-repository worker indefinitely.
 const defaultSnapshotTimeout = 30 * time.Second
+
+// defaultShutdownTimeout is used by tests and embedders that do not supply the
+// configured Git operation timeout. The command wires its configured timeout
+// explicitly.
+const defaultShutdownTimeout = 30 * time.Second
+
+// forceCancelDrainTimeout gives a context-aware callback a bounded opportunity
+// to return after the graceful deadline forces cancellation.
+const forceCancelDrainTimeout = time.Second
 
 type Record struct {
 	ID               string              `json:"id"`
@@ -123,17 +135,24 @@ type Event struct {
 	Operation Record `json:"operation"`
 }
 
+const EventResync = "resync"
+
 type Manager struct {
 	mu            sync.RWMutex
 	records       map[string]*entry
 	terminalOrder []string
 	queues        map[string]chan string
 	subscribers   map[uint64]chan Event
-	recordHook    func(Record)
+	recordHook    func(Record) error
+	batchHook     func([]Record) error
 	workers       sync.WaitGroup
 	snapshotWait  time.Duration
+	shutdownWait  time.Duration
 	nextID        atomic.Uint64
 	nextSubID     atomic.Uint64
+	closeOnce     sync.Once
+	closeDone     chan struct{}
+	closing       atomic.Bool
 	closed        bool
 }
 
@@ -143,53 +162,67 @@ type entry struct {
 	cancellable bool
 	snapshot    func(context.Context) (RepositorySnapshot, error)
 	cancel      context.CancelFunc
+	forceCancel bool
 }
 
-func NewManager() *Manager {
+func NewManager(shutdownTimeout ...time.Duration) *Manager {
+	shutdownWait := defaultShutdownTimeout
+	if len(shutdownTimeout) > 0 {
+		shutdownWait = shutdownTimeout[0]
+	}
 	return &Manager{
 		records:      make(map[string]*entry),
 		queues:       make(map[string]chan string),
 		subscribers:  make(map[uint64]chan Event),
 		snapshotWait: defaultSnapshotTimeout,
+		shutdownWait: shutdownWait,
+		closeDone:    make(chan struct{}),
 	}
 }
 
 // SetRecordHook installs a persistence/observability callback invoked after
 // each externally visible operation state transition.
-func (m *Manager) SetRecordHook(hook func(Record)) {
+func (m *Manager) SetRecordHook(hook func(Record) error) {
 	m.mu.Lock()
 	m.recordHook = hook
 	m.mu.Unlock()
 }
 
+// SetRecordBatchHook installs the transactional persistence callback used by
+// EnqueuePair. The hook must either persist every supplied queued record or
+// persist none of them.
+func (m *Manager) SetRecordBatchHook(hook func([]Record) error) {
+	m.mu.Lock()
+	m.batchHook = hook
+	m.mu.Unlock()
+}
+
 func (m *Manager) Enqueue(request Request) (Record, error) {
-	if request.RepositoryID == "" || request.CommonGitDir == "" || request.Kind == "" || request.Run == nil {
-		return Record{}, errors.New("repository ID, common Git directory, kind, and run callback are required")
+	if m.closing.Load() {
+		return Record{}, ErrManagerClosed
 	}
-	parameters, err := json.Marshal(request.Parameters)
+	record, item, err := m.prepare(request)
 	if err != nil {
-		return Record{}, fmt.Errorf("encode operation parameters: %w", err)
-	}
-	now := time.Now().UTC()
-	id := fmt.Sprintf("op_%d_%d", now.UnixNano(), m.nextID.Add(1))
-	record := Record{
-		ID:           id,
-		RepositoryID: request.RepositoryID,
-		CommonGitDir: request.CommonGitDir,
-		Kind:         request.Kind,
-		Parameters:   parameters,
-		State:        StateQueued,
-		CreatedAt:    now,
-		Cancellable:  true,
+		return Record{}, err
 	}
 
 	m.mu.Lock()
-	if m.closed {
+	if m.closing.Load() || m.closed {
 		m.mu.Unlock()
-		return Record{}, errors.New("operation manager is closed")
+		return Record{}, ErrManagerClosed
 	}
-	m.records[id] = &entry{record: record, run: request.Run, cancellable: request.Cancellable, snapshot: request.Snapshot}
 	queue := m.queues[request.CommonGitDir]
+	if queue != nil && len(queue) == cap(queue) {
+		m.mu.Unlock()
+		return Record{}, ErrQueueFull
+	}
+	if m.recordHook != nil {
+		if err := m.recordHook(cloneRecord(record)); err != nil {
+			m.mu.Unlock()
+			return Record{}, fmt.Errorf("persist queued operation: %w", err)
+		}
+	}
+	m.records[record.ID] = item
 	if queue == nil {
 		queue = make(chan string, queueDepth)
 		m.queues[request.CommonGitDir] = queue
@@ -200,17 +233,100 @@ func (m *Manager) Enqueue(request Request) (Record, error) {
 	// worker draining; this keeps the idle-reclaim check race-free. Publish the
 	// queued event before releasing the lock so it always precedes the running
 	// event the worker emits once it can acquire the lock.
-	select {
-	case queue <- id:
-	default:
-		delete(m.records, id)
-		m.mu.Unlock()
-		return Record{}, ErrQueueFull
-	}
+	queue <- record.ID
 	m.publishLocked(Event{Type: "operation.queued", Operation: cloneRecord(record)})
 	m.mu.Unlock()
-	m.record(record)
 	return record, nil
+}
+
+// EnqueuePair atomically admits two ordered records for one common Git
+// directory. The second request builder receives the first record before
+// admission so it can safely express an execution-time dependency on its ID.
+func (m *Manager) EnqueuePair(first Request, second func(Record) Request) ([2]Record, error) {
+	var admitted [2]Record
+	if m.closing.Load() {
+		return admitted, ErrManagerClosed
+	}
+	firstRecord, firstItem, err := m.prepare(first)
+	if err != nil {
+		return admitted, err
+	}
+	if second == nil {
+		return admitted, errors.New("second operation builder is required")
+	}
+	secondRequest := second(firstRecord)
+	secondRecord, secondItem, err := m.prepare(secondRequest)
+	if err != nil {
+		return admitted, err
+	}
+	if first.CommonGitDir != secondRequest.CommonGitDir {
+		return admitted, errors.New("paired operations must use the same common Git directory")
+	}
+	admitted = [2]Record{firstRecord, secondRecord}
+
+	m.mu.Lock()
+	if m.closing.Load() || m.closed {
+		m.mu.Unlock()
+		return [2]Record{}, ErrManagerClosed
+	}
+	queue := m.queues[first.CommonGitDir]
+	available := queueDepth
+	if queue != nil {
+		available = cap(queue) - len(queue)
+	}
+	if available < len(admitted) {
+		m.mu.Unlock()
+		return [2]Record{}, ErrQueueFull
+	}
+	if m.batchHook != nil {
+		batch := []Record{cloneRecord(firstRecord), cloneRecord(secondRecord)}
+		if err := m.batchHook(batch); err != nil {
+			m.mu.Unlock()
+			return [2]Record{}, fmt.Errorf("persist paired operations: %w", err)
+		}
+	} else if m.recordHook != nil {
+		m.mu.Unlock()
+		return [2]Record{}, errors.New("atomic operation persistence is unavailable")
+	}
+	m.records[firstRecord.ID] = firstItem
+	m.records[secondRecord.ID] = secondItem
+	if queue == nil {
+		queue = make(chan string, queueDepth)
+		m.queues[first.CommonGitDir] = queue
+		m.workers.Add(1)
+		go m.worker(first.CommonGitDir, queue)
+	}
+	queue <- firstRecord.ID
+	queue <- secondRecord.ID
+	m.publishLocked(Event{Type: "operation.queued", Operation: cloneRecord(firstRecord)})
+	m.publishLocked(Event{Type: "operation.queued", Operation: cloneRecord(secondRecord)})
+	m.mu.Unlock()
+	return admitted, nil
+}
+
+func (m *Manager) prepare(request Request) (Record, *entry, error) {
+	if request.RepositoryID == "" || request.CommonGitDir == "" || request.Kind == "" || request.Run == nil {
+		return Record{}, nil, errors.New("repository ID, common Git directory, kind, and run callback are required")
+	}
+	parameters, err := json.Marshal(request.Parameters)
+	if err != nil {
+		return Record{}, nil, fmt.Errorf("encode operation parameters: %w", err)
+	}
+	now := time.Now().UTC()
+	record := Record{
+		ID:           fmt.Sprintf("op_%d_%d", now.UnixNano(), m.nextID.Add(1)),
+		RepositoryID: request.RepositoryID,
+		CommonGitDir: request.CommonGitDir,
+		Kind:         request.Kind,
+		Parameters:   parameters,
+		State:        StateQueued,
+		CreatedAt:    now,
+		Cancellable:  true,
+	}
+	return record, &entry{
+		record: record, run: request.Run, cancellable: request.Cancellable,
+		snapshot: request.Snapshot,
+	}, nil
 }
 
 func (m *Manager) Get(id string) (Record, bool) {
@@ -299,20 +415,88 @@ func (m *Manager) Subscribe(buffer int) (<-chan Event, func()) {
 	}
 }
 
-// Close performs a real teardown: it refuses new work, cancels running
-// operations, and waits for every worker goroutine to exit. Workers observe the
-// closed flag on their next iteration and return, so no goroutine, queue, or
-// channel is leaked.
+// Close rejects new work, cancels queued and safely cancellable operations,
+// allows non-cancellable work to finish until the configured graceful
+// deadline, then force-cancels anything still running. Multiple callers share
+// one bounded shutdown lifecycle.
 func (m *Manager) Close() {
+	m.closeOnce.Do(func() {
+		m.closing.Store(true)
+		m.close()
+	})
+	<-m.closeDone
+}
+
+func (m *Manager) close() {
+	defer close(m.closeDone)
+	var cancelled []Record
 	m.mu.Lock()
 	m.closed = true
-	for _, item := range m.records {
-		if item.cancel != nil {
-			item.cancel()
+	for id, item := range m.records {
+		switch item.record.State {
+		case StateQueued:
+			now := time.Now().UTC()
+			item.record.State = StateCancelled
+			item.record.CompletedAt = &now
+			item.record.Cancellable = false
+			if item.cancel != nil {
+				item.cancel()
+			}
+			cancelled = append(cancelled, cloneRecord(item.record))
+			m.retireTerminalLocked(id)
+		case StateRunning:
+			if item.cancellable && item.cancel != nil {
+				item.record.Cancellable = false
+				item.cancel()
+			}
 		}
 	}
 	m.mu.Unlock()
-	m.workers.Wait()
+	for _, record := range cancelled {
+		m.record(record)
+		m.publish(Event{Type: "operation.cancelled", Operation: record})
+	}
+
+	workersDone := make(chan struct{})
+	go func() {
+		m.workers.Wait()
+		close(workersDone)
+	}()
+	if m.shutdownWait <= 0 {
+		m.forceCancelRunning()
+		m.waitForForcedCancellation(workersDone)
+		return
+	}
+	timer := time.NewTimer(m.shutdownWait)
+	defer timer.Stop()
+	select {
+	case <-workersDone:
+		return
+	case <-timer.C:
+		m.forceCancelRunning()
+		m.waitForForcedCancellation(workersDone)
+	}
+}
+
+func (m *Manager) forceCancelRunning() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, item := range m.records {
+		if item.record.State == StateRunning && item.cancel != nil {
+			item.forceCancel = true
+			item.record.Cancellable = false
+			item.cancel()
+		}
+	}
+}
+
+func (m *Manager) waitForForcedCancellation(workersDone <-chan struct{}) {
+	timer := time.NewTimer(forceCancelDrainTimeout)
+	defer timer.Stop()
+	select {
+	case <-workersDone:
+	case <-timer.C:
+	}
 }
 
 func (m *Manager) worker(commonGitDir string, queue chan string) {
@@ -388,7 +572,7 @@ func (m *Manager) worker(commonGitDir string, queue chan string) {
 		item.record.FollowUpRequired = result.FollowUpRequired
 		item.record.StateAfter = after
 		item.record.Cancellable = false
-		if wasCancelled && item.cancellable {
+		if wasCancelled && (item.cancellable || item.forceCancel) {
 			item.record.State = StateCancelled
 		} else if runErr != nil {
 			item.record.State = StateFailed
@@ -461,6 +645,21 @@ func (m *Manager) publishLocked(event Event) {
 		select {
 		case subscriber <- event:
 		default:
+			replaceWithOperationResync(subscriber)
+		}
+	}
+}
+
+// replaceWithOperationResync collapses a full subscriber backlog to one
+// explicit gap boundary. Any normal event accepted afterward is ordered behind
+// this sentinel; another overflow merely replaces it with a newer sentinel.
+func replaceWithOperationResync(subscriber chan Event) {
+	for {
+		select {
+		case <-subscriber:
+		default:
+			subscriber <- Event{Type: EventResync}
+			return
 		}
 	}
 }
@@ -470,7 +669,7 @@ func (m *Manager) record(record Record) {
 	hook := m.recordHook
 	m.mu.RUnlock()
 	if hook != nil {
-		hook(cloneRecord(record))
+		_ = hook(cloneRecord(record))
 	}
 }
 

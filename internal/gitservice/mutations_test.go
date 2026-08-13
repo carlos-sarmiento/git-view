@@ -2,6 +2,7 @@ package gitservice
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,14 +183,57 @@ func TestAmendPublishedCommitRequiresAcknowledgement(t *testing.T) {
 	fixture := newServiceFixture(t)
 	fixture.git("branch", "upstream")
 	fixture.git("branch", "--set-upstream-to=upstream", "main")
-	if _, err := fixture.service.Commit(context.Background(), fixture.repo, CommitRequest{Mode: "amend", Summary: "blocked"}); err == nil {
-		t.Fatal("published amend was accepted without acknowledgement")
+	blocked, err := fixture.service.Commit(context.Background(), fixture.repo, CommitRequest{Mode: "amend", Summary: "blocked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := waitFailed(t, fixture.manager, blocked.ID)
+	if failed.FailureCategory != "stale_state" || !strings.Contains(failed.Stderr, "published") {
+		t.Fatalf("published amend failure = %+v", failed)
 	}
 	record, err := fixture.service.Commit(context.Background(), fixture.repo, CommitRequest{Mode: "amend", Summary: "acknowledged", AcknowledgePublishedAmend: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitSucceeded(t, fixture.manager, record.ID)
+}
+
+func TestAmendRechecksPublicationAfterQueueing(t *testing.T) {
+	fixture := newServiceFixture(t)
+	fixture.git("branch", "upstream")
+	fixture.git("branch", "--set-upstream-to=upstream", "main")
+	writeFixtureFile(t, fixture.repo.WorktreePath, "tracked.txt", "new commit\n")
+	fixture.git("add", "--", "tracked.txt")
+	fixture.git("commit", "-m", "unpublished")
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	blocker, err := fixture.manager.Enqueue(operations.Request{
+		RepositoryID: fixture.repo.ID, CommonGitDir: fixture.repo.CommonGitDir, Kind: "test_blocker",
+		Run: func(context.Context) (operations.Result, error) {
+			close(started)
+			<-release
+			return operations.Result{ExitCode: 0}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	amend, err := fixture.service.Commit(context.Background(), fixture.repo, CommitRequest{Mode: "amend", Summary: "must not run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.git("branch", "-f", "upstream", "HEAD")
+	close(release)
+	waitSucceeded(t, fixture.manager, blocker.ID)
+	failed := waitFailed(t, fixture.manager, amend.ID)
+	if failed.FailureCategory != "stale_state" || !strings.Contains(failed.Stderr, "published") {
+		t.Fatalf("queued amend failure = %+v", failed)
+	}
+	if got := strings.TrimSpace(fixture.git("log", "-1", "--format=%s")); got != "unpublished" {
+		t.Fatalf("queued amend changed published commit to %q", got)
+	}
 }
 
 func TestCommitHookAndIndexLockFailuresAreVisible(t *testing.T) {
@@ -426,6 +470,93 @@ func TestSyncSkipsPushWhenPullFails(t *testing.T) {
 	push := waitFailed(t, fixture.manager, records.Push.ID)
 	if push.FailureCategory != "dependency_failed" || !strings.Contains(push.Stderr, "pull phase failed") {
 		t.Fatalf("sync push was not safely skipped: %+v", push)
+	}
+}
+
+func TestPublishRejectsBranchChangedWhileQueued(t *testing.T) {
+	git := requireFixtureGit(t)
+	root := t.TempDir()
+	bare := filepath.Join(root, "remote.git")
+	runFixtureGit(t, git, root, "init", "--bare", bare)
+	local := filepath.Join(root, "local")
+	runFixtureGit(t, git, root, "clone", bare, local)
+	configureFixtureRepo(t, git, local)
+	writeFixtureFile(t, local, "tracked.txt", "base\n")
+	runFixtureGit(t, git, local, "add", "--", "tracked.txt")
+	runFixtureGit(t, git, local, "commit", "-m", "initial")
+	runFixtureGit(t, git, local, "branch", "-M", "main")
+	fixture := serviceFixtureForPath(t, git, local)
+	fixture.git("branch", "feature")
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	blocker, err := fixture.manager.Enqueue(operations.Request{
+		RepositoryID: fixture.repo.ID, CommonGitDir: fixture.repo.CommonGitDir, Kind: "test_blocker",
+		Run: func(context.Context) (operations.Result, error) {
+			close(started)
+			<-release
+			return operations.Result{ExitCode: 0}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	checkout, err := fixture.service.Checkout(context.Background(), fixture.repo, "feature")
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish, err := fixture.service.Publish(context.Background(), fixture.repo, PublishRequest{
+		Remote: "origin", UpstreamBranch: "main",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	waitSucceeded(t, fixture.manager, blocker.ID)
+	waitSucceeded(t, fixture.manager, checkout.ID)
+	failed := waitFailed(t, fixture.manager, publish.ID)
+	if failed.FailureCategory != "stale_state" || !strings.Contains(failed.Stderr, "branch changed") {
+		t.Fatalf("queued publish failure = %+v", failed)
+	}
+	if output, err := exec.Command(git, "--git-dir", bare, "show-ref", "--verify", "refs/heads/main").CombinedOutput(); err == nil {
+		t.Fatalf("stale publish unexpectedly created remote main: %s", output)
+	}
+}
+
+func TestSyncQueueAdmissionIsAtomic(t *testing.T) {
+	fixture := newServiceFixture(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	if _, err := fixture.manager.Enqueue(operations.Request{
+		RepositoryID: fixture.repo.ID, CommonGitDir: fixture.repo.CommonGitDir, Kind: "test_blocker",
+		Run: func(context.Context) (operations.Result, error) {
+			close(started)
+			<-release
+			return operations.Result{ExitCode: 0}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	for i := 0; i < 127; i++ {
+		if _, err := fixture.manager.Enqueue(operations.Request{
+			RepositoryID: fixture.repo.ID, CommonGitDir: fixture.repo.CommonGitDir,
+			Kind: "pending", Run: func(context.Context) (operations.Result, error) {
+				return operations.Result{ExitCode: 0}, nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if records, err := fixture.service.Sync(fixture.repo, PullRequest{Mode: "configured"}); !errors.Is(err, operations.ErrQueueFull) {
+		t.Fatalf("Sync records=%+v error=%v, want ErrQueueFull", records, err)
+	}
+	for _, record := range fixture.manager.List() {
+		if record.Kind == "sync_pull" || record.Kind == "sync_push" {
+			t.Fatalf("partially admitted sync record: %+v", record)
+		}
 	}
 }
 

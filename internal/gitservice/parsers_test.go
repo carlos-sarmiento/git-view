@@ -1,6 +1,9 @@
 package gitservice
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseCommitRefsClassifiesFullDecoration(t *testing.T) {
 	refs := parseCommitRefs("HEAD -> refs/heads/release/2.0, tag: refs/tags/v1, refs/heads/feature/x, refs/remotes/origin/main, refs/remotes/origin/feature/y")
@@ -59,6 +62,20 @@ func TestParseUnifiedDiffPreservesCombinedConflictHunks(t *testing.T) {
 	}
 	if got := diff.Hunks[0].Lines[1]; got.Kind != "addition" || got.Content != " +ours" {
 		t.Fatalf("ours combined line = %#v", got)
+	}
+}
+
+func TestParseUnifiedDiffMarksOversizedLineTruncatedAndPreservesPrefix(t *testing.T) {
+	raw := "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-old\n+new\n+" + strings.Repeat("x", 2*1024*1024+1) + "\n"
+	diff := parseUnifiedDiff("a", "unstaged", []byte(raw))
+	if !diff.Truncated {
+		t.Fatalf("oversized diff was not marked truncated: %#v", diff)
+	}
+	if len(diff.Hunks) != 1 || len(diff.Hunks[0].Lines) != 2 {
+		t.Fatalf("parsed prefix was not preserved: %#v", diff)
+	}
+	if diff.Hunks[0].Lines[0].Content != "old" || diff.Hunks[0].Lines[1].Content != "new" {
+		t.Fatalf("parsed prefix changed: %#v", diff.Hunks[0].Lines)
 	}
 }
 

@@ -48,8 +48,20 @@ import { RepositorySwitcherDialog } from "./RepositorySwitcherDialog";
 
 export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
   const queryClient = useQueryClient();
-  const { data: repository, isLoading: repositoryLoading } = useRepository(repositoryId);
-  const { data: branchData, isLoading: branchesLoading } = useBranches(repositoryId);
+  const {
+    data: repository,
+    error: repositoryError,
+    isLoading: repositoryLoading,
+    isFetching: repositoryFetching,
+    refetch: refetchRepository,
+  } = useRepository(repositoryId);
+  const {
+    data: branchData,
+    error: branchesError,
+    isLoading: branchesLoading,
+    isFetching: branchesFetching,
+    refetch: refetchBranches,
+  } = useBranches(repositoryId);
   const branches = useMemo(() => branchData?.items ?? [], [branchData?.items]);
   const operation = useRunOperation(repositoryId);
   const { data: operations = [] } = useOperations();
@@ -95,7 +107,29 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
     [branchData?.remotes, branches],
   );
 
-  if (repositoryLoading || branchesLoading || !repository) {
+  if (repositoryError && !repository) {
+    return (
+      <header className="repository-header" aria-label="Repository toolbar">
+        <div className="operation-state-banner" role="alert">
+          <span>
+            <strong>Repository details could not be loaded</strong>
+            <small>{repositoryError.message}</small>
+          </span>
+          <button
+            type="button"
+            aria-label="Retry repository details"
+            aria-busy={repositoryFetching || undefined}
+            disabled={repositoryFetching}
+            onClick={() => void refetchRepository()}
+          >
+            {repositoryFetching ? "Retrying…" : "Retry"}
+          </button>
+        </div>
+      </header>
+    );
+  }
+
+  if (repositoryLoading || !repository || (branchesLoading && !branchData)) {
     return (
       <header
         className="repository-header repository-header--loading"
@@ -449,6 +483,41 @@ export function RepositoryHeader({ repositoryId }: { repositoryId: string }) {
           />
         </nav>
       </header>
+
+      {repositoryError && (
+        <div className="operation-state-banner" role="alert">
+          <span>
+            <strong>Repository details could not be refreshed</strong>
+            <small>{repositoryError.message}</small>
+          </span>
+          <button
+            type="button"
+            aria-label="Retry repository details"
+            aria-busy={repositoryFetching || undefined}
+            disabled={repositoryFetching}
+            onClick={() => void refetchRepository()}
+          >
+            {repositoryFetching ? "Retrying…" : "Retry"}
+          </button>
+        </div>
+      )}
+      {branchesError && (
+        <div className="operation-state-banner" role="alert">
+          <span>
+            <strong>Branches could not be loaded</strong>
+            <small>{branchesError.message}</small>
+          </span>
+          <button
+            type="button"
+            aria-label="Retry branches"
+            aria-busy={branchesFetching || undefined}
+            disabled={branchesFetching}
+            onClick={() => void refetchBranches()}
+          >
+            {branchesFetching ? "Retrying…" : "Retry"}
+          </button>
+        </div>
+      )}
 
       {repositorySwitcherOpen && (
         <RepositorySwitcherDialog

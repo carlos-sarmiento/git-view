@@ -116,6 +116,77 @@ func TestLoadRejectsRepositoryRootWithoutRuntimeWriteAccess(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsDuplicateCanonicalRepositoryRoots(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "state")
+	root := filepath.Join(home, "repos")
+	for _, directory := range []string{state, root} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "config.yaml")
+	contents := addRepositoryRoot(validYAML(state, root), "archive", "Archive", root)
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), "projects") || !strings.Contains(err.Error(), "archive") || !strings.Contains(err.Error(), root) {
+		t.Fatalf("Load() error = %v, want both root IDs and canonical path", err)
+	}
+}
+
+func TestLoadRejectsSymlinkAliasRepositoryRoots(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "state")
+	root := filepath.Join(home, "repos")
+	alias := filepath.Join(home, "repos-alias")
+	for _, directory := range []string{state, root} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "config.yaml")
+	contents := addRepositoryRoot(validYAML(state, root), "alias", "Alias", alias)
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), "projects") || !strings.Contains(err.Error(), "alias") || !strings.Contains(err.Error(), root) {
+		t.Fatalf("Load() error = %v, want both root IDs and canonical path", err)
+	}
+}
+
+func TestLoadRejectsDuplicateRepositoryRootID(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "state")
+	root := filepath.Join(home, "repos")
+	other := filepath.Join(home, "other")
+	for _, directory := range []string{state, root, other} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "config.yaml")
+	contents := addRepositoryRoot(validYAML(state, root), "projects", "Duplicate", other)
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), "repository_roots[1].id must be unique") {
+		t.Fatalf("Load() error = %v, want duplicate root ID rejection", err)
+	}
+}
+
 func TestLoadAcceptsNonLoopbackListener(t *testing.T) {
 	for _, test := range []struct {
 		listener string
@@ -189,4 +260,11 @@ func validYAML(state, root string) string {
 		"trusted_proxy:\n" +
 		"  hosts: [gitviewer.example.internal]\n" +
 		"  origins: [https://gitviewer.example.internal]\n"
+}
+
+func addRepositoryRoot(contents, id, name, path string) string {
+	root := "  - id: " + id + "\n" +
+		"    name: " + name + "\n" +
+		"    path: " + path + "\n"
+	return strings.Replace(contents, "exclusions: []\n", root+"exclusions: []\n", 1)
 }

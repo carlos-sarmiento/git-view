@@ -59,6 +59,7 @@ func (b *Broker) Publish(kind, repositoryID string, payload any) {
 		select {
 		case subscriber <- event:
 		default:
+			replaceWithSSEResync(subscriber, event)
 		}
 	}
 	b.mu.Unlock()
@@ -69,13 +70,34 @@ func (b *Broker) Publish(kind, repositoryID string, payload any) {
 // whether the replay slice covers the full gap; when false the caller must emit
 // a resync sentinel because older events have already been evicted.
 func (b *Broker) subscribe(lastEventID uint64) (uint64, chan Event, []Event, bool) {
-	channel := make(chan Event, 64)
+	return b.subscribeWithBuffer(lastEventID, 64)
+}
+
+func (b *Broker) subscribeWithBuffer(lastEventID uint64, buffer int) (uint64, chan Event, []Event, bool) {
+	if buffer <= 0 {
+		buffer = 1
+	}
+	channel := make(chan Event, buffer)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	id := b.nextID.Add(1)
 	b.subscribers[id] = channel
 	replay, complete := b.replaySince(lastEventID)
 	return id, channel, replay, complete
+}
+
+// replaceWithSSEResync collapses a full live backlog to one explicit gap
+// boundary. Reusing the triggering event ID means a reconnect begins after the
+// state boundary the client was instructed to rebuild.
+func replaceWithSSEResync(subscriber chan Event, event Event) {
+	for {
+		select {
+		case <-subscriber:
+		default:
+			subscriber <- Event{ID: event.ID, Type: "resync", At: time.Now().UTC()}
+			return
+		}
+	}
 }
 
 func (b *Broker) unsubscribe(id uint64) {
@@ -146,7 +168,10 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err := writeSSE(controller, w, ": heartbeat\n\n"); err != nil {
 				return
 			}
-		case event := <-channel:
+		case event, ok := <-channel:
+			if !ok {
+				return
+			}
 			if err := writeEvent(controller, w, event); err != nil {
 				return
 			}

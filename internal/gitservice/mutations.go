@@ -179,20 +179,35 @@ func (s Service) Commit(ctx context.Context, repo repository.Repository, request
 	case "all-tracked":
 		args = append(args, "--all")
 	case "amend":
-		if !request.AcknowledgePublishedAmend {
-			status, statusErr := s.Reader.Status(ctx, repo)
-			if statusErr != nil {
-				return operations.Record{}, statusErr
-			}
-			if status.Branch.Upstream != "" && status.Branch.Ahead == 0 {
-				return operations.Record{}, errors.New("latest commit appears published; amend requires explicit acknowledgement")
-			}
-		}
 		args = append(args, "--amend")
 	default:
 		return operations.Record{}, errors.New("commit mode must be staged, all-tracked, or amend")
 	}
 	args = append(args, "-m", message)
+	if request.Mode == "amend" && !request.AcknowledgePublishedAmend {
+		if s.Operations == nil || s.Runner == nil {
+			return operations.Record{}, errors.New("git operation service is unavailable")
+		}
+		return s.Operations.Enqueue(operations.Request{
+			RepositoryID: repo.ID, CommonGitDir: repo.CommonGitDir, Kind: "commit",
+			Parameters: request, Snapshot: s.snapshotter(repo),
+			Run: func(runCtx context.Context) (operations.Result, error) {
+				status, statusErr := s.Reader.Status(runCtx, repo)
+				if statusErr != nil {
+					return queuedSafetyFailure(statusErr, "git_error")
+				}
+				if status.Branch.Upstream != "" && status.Branch.Ahead == 0 {
+					err := errors.New("latest commit appears published; amend requires explicit acknowledgement")
+					return queuedSafetyFailure(err, "stale_state")
+				}
+				result, runErr := s.Runner.Run(runCtx, gitexec.Request{
+					Category: gitexec.Category("commit"), Repository: repo.ID,
+					Dir: repo.WorktreePath, Args: args,
+				})
+				return operationResult(result, runErr), runErr
+			},
+		})
+	}
 	return s.EnqueueGit(repo, "commit", args, false, request)
 }
 
@@ -224,31 +239,53 @@ func (s Service) Push(repo repository.Repository) (operations.Record, error) {
 }
 
 func (s Service) Publish(ctx context.Context, repo repository.Repository, request PublishRequest) (operations.Record, error) {
-	if err := s.requireRemote(ctx, repo, request.Remote); err != nil {
-		return operations.Record{}, err
+	if !safeRemoteName.MatchString(request.Remote) {
+		return operations.Record{}, errors.New("remote name is invalid")
 	}
-	branch := request.UpstreamBranch
-	if branch == "" {
-		status, err := s.Reader.Status(ctx, repo)
-		if err != nil {
+	if request.UpstreamBranch != "" {
+		if err := s.validateBranchName(ctx, repo, request.UpstreamBranch); err != nil {
 			return operations.Record{}, err
 		}
-		if status.Branch.Detached || status.Branch.Unborn || status.Branch.Name == "" {
-			return operations.Record{}, errors.New("publishing requires a current local branch")
-		}
-		branch = status.Branch.Name
 	}
-	if err := s.validateBranchName(ctx, repo, branch); err != nil {
-		return operations.Record{}, err
+	if s.Operations == nil || s.Runner == nil {
+		return operations.Record{}, errors.New("git operation service is unavailable")
 	}
-	args := []string{"push", "--set-upstream", "--", request.Remote, "HEAD:refs/heads/" + branch}
-	request.UpstreamBranch = branch
-	return s.EnqueueGit(repo, "publish", args, true, request)
+	return s.Operations.Enqueue(operations.Request{
+		RepositoryID: repo.ID, CommonGitDir: repo.CommonGitDir, Kind: "publish",
+		Parameters: request, Cancellable: true, Snapshot: s.snapshotter(repo),
+		Run: func(runCtx context.Context) (operations.Result, error) {
+			if err := s.requireRemote(runCtx, repo, request.Remote); err != nil {
+				return queuedSafetyFailure(err, "stale_state")
+			}
+			status, statusErr := s.Reader.Status(runCtx, repo)
+			if statusErr != nil {
+				return queuedSafetyFailure(statusErr, "git_error")
+			}
+			branch := status.Branch.Name
+			if status.Branch.Detached || status.Branch.Unborn || branch == "" {
+				err := errors.New("publishing requires a current local branch")
+				return queuedSafetyFailure(err, "stale_state")
+			}
+			if request.UpstreamBranch != "" && request.UpstreamBranch != branch {
+				err := errors.New("current branch changed while publish was queued")
+				return queuedSafetyFailure(err, "stale_state")
+			}
+			if err := s.validateBranchName(runCtx, repo, branch); err != nil {
+				return queuedSafetyFailure(err, "stale_state")
+			}
+			args := []string{"push", "--set-upstream", "--", request.Remote, "HEAD:refs/heads/" + branch}
+			result, runErr := s.Runner.Run(runCtx, gitexec.Request{
+				Category: gitexec.Category("publish"), Repository: repo.ID,
+				Dir: repo.WorktreePath, Args: args,
+			})
+			return operationResult(result, runErr), runErr
+		},
+	})
 }
 
-// Sync enqueues pull and push as independently visible phases. The push phase
-// is serialized behind pull by the common-Git-directory queue and is skipped
-// if pull fails.
+// Sync atomically admits pull and push as independently visible phases. The
+// push phase is serialized behind pull by the common-Git-directory queue and
+// is skipped if pull fails.
 func (s Service) Sync(repo repository.Repository, request PullRequest) (SyncOperations, error) {
 	pullArgs := []string{"pull"}
 	switch request.Mode {
@@ -261,34 +298,39 @@ func (s Service) Sync(repo repository.Repository, request PullRequest) (SyncOper
 	if s.Operations == nil || s.Runner == nil {
 		return SyncOperations{}, errors.New("git operation service is unavailable")
 	}
-	pull, err := s.Operations.Enqueue(operations.Request{
+	admitted, err := s.Operations.EnqueuePair(operations.Request{
 		RepositoryID: repo.ID, CommonGitDir: repo.CommonGitDir, Kind: "sync_pull",
 		Parameters: request, Cancellable: true, Snapshot: s.snapshotter(repo),
 		Run: func(ctx context.Context) (operations.Result, error) {
 			result, runErr := s.Runner.Run(ctx, gitexec.Request{Category: gitexec.Category("pull"), Repository: repo.ID, Dir: repo.WorktreePath, Args: pullArgs})
 			return operationResult(result, runErr), runErr
 		},
+	}, func(pull operations.Record) operations.Request {
+		return operations.Request{
+			RepositoryID: repo.ID, CommonGitDir: repo.CommonGitDir, Kind: "sync_push",
+			Parameters: struct{}{}, Cancellable: true, Snapshot: s.snapshotter(repo),
+			Run: func(ctx context.Context) (operations.Result, error) {
+				pullResult, exists := s.Operations.Get(pull.ID)
+				if !exists || pullResult.State != operations.StateSucceeded {
+					err := errors.New("push skipped because the sync pull phase failed")
+					return operations.Result{ExitCode: -1, FailureCategory: "dependency_failed", Stderr: err.Error(), FollowUpRequired: true}, err
+				}
+				result, runErr := s.Runner.Run(ctx, gitexec.Request{Category: gitexec.Category("push"), Repository: repo.ID, Dir: repo.WorktreePath, Args: []string{"push"}})
+				return operationResult(result, runErr), runErr
+			},
+		}
 	})
 	if err != nil {
 		return SyncOperations{}, err
 	}
-	push, err := s.Operations.Enqueue(operations.Request{
-		RepositoryID: repo.ID, CommonGitDir: repo.CommonGitDir, Kind: "sync_push",
-		Parameters: struct{}{}, Cancellable: true, Snapshot: s.snapshotter(repo),
-		Run: func(ctx context.Context) (operations.Result, error) {
-			pullResult, exists := s.Operations.Get(pull.ID)
-			if !exists || pullResult.State != operations.StateSucceeded {
-				err := errors.New("push skipped because the sync pull phase failed")
-				return operations.Result{ExitCode: -1, FailureCategory: "dependency_failed", Stderr: err.Error(), FollowUpRequired: true}, err
-			}
-			result, runErr := s.Runner.Run(ctx, gitexec.Request{Category: gitexec.Category("push"), Repository: repo.ID, Dir: repo.WorktreePath, Args: []string{"push"}})
-			return operationResult(result, runErr), runErr
-		},
-	})
-	if err != nil {
-		return SyncOperations{Pull: pull}, err
-	}
-	return SyncOperations{Pull: pull, Push: push}, nil
+	return SyncOperations{Pull: admitted[0], Push: admitted[1]}, nil
+}
+
+func queuedSafetyFailure(err error, category string) (operations.Result, error) {
+	return operations.Result{
+		ExitCode: -1, FailureCategory: category, Stderr: err.Error(),
+		FollowUpRequired: true,
+	}, err
 }
 
 func (s Service) CreateBranch(ctx context.Context, repo repository.Repository, request CreateBranchRequest) (operations.Record, error) {

@@ -63,6 +63,9 @@ func parseUnifiedDiff(path, baseline string, raw []byte) Diff {
 		}
 		current.Lines = append(current.Lines, entry)
 	}
+	if scanner.Err() != nil {
+		diff.Truncated = true
+	}
 	return diff
 }
 

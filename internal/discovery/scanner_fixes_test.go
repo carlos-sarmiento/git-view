@@ -2,6 +2,9 @@ package discovery
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +15,42 @@ import (
 
 type stubInspector struct {
 	called atomic.Int32
+}
+
+type selectiveInspector struct {
+	failPath string
+}
+
+func (s selectiveInspector) Inspect(_ context.Context, candidate, rootID string) (repository.Repository, error) {
+	if candidate == s.failPath {
+		return repository.Repository{}, errors.New("fixture inspection failure")
+	}
+	return repository.Repository{ID: "repo_" + candidate, WorktreePath: candidate, RootID: rootID}, nil
+}
+
+func TestScanTracksIncompleteRootsIndependently(t *testing.T) {
+	failingRoot := t.TempDir()
+	successfulRoot := t.TempDir()
+	failingRepo := filepath.Join(failingRoot, "broken")
+	successfulRepo := filepath.Join(successfulRoot, "good")
+	for _, path := range []string{failingRepo, successfulRepo} {
+		if err := os.MkdirAll(filepath.Join(path, ".git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := (Scanner{Inspector: selectiveInspector{failPath: failingRepo}}).Scan(context.Background(), []config.Root{
+		{ID: "failing", Path: failingRoot},
+		{ID: "successful", Path: successfulRoot},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.RootComplete("failing") || !report.RootComplete("successful") {
+		t.Fatalf("incomplete roots = %v", report.IncompleteRoots)
+	}
+	if len(report.Repositories) != 1 || report.Repositories[0].RootID != "successful" {
+		t.Fatalf("repositories = %+v", report.Repositories)
+	}
 }
 
 func (s *stubInspector) Inspect(_ context.Context, candidate, rootID string) (repository.Repository, error) {
