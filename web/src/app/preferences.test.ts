@@ -35,7 +35,7 @@ describe("UI preference validation", () => {
       railCollapsed: true,
       lineWrapping: true,
       paneLayouts: {
-        changes: [30, 45, 25],
+        changes: [30, 70],
         history: [60, 40],
         files: [32, 68],
       },

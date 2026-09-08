@@ -1,7 +1,7 @@
 import {
   Check,
-  ChevronLeft,
-  ChevronRight,
+  ChevronDown,
+  ChevronUp,
   CircleAlert,
   GitCommitHorizontal,
   History,
@@ -109,7 +109,7 @@ export function CommitPanel({
           onClick={onExpand}
         >
           <span className="commit-panel-rail__icon" aria-hidden="true">
-            <ChevronLeft size={13} />
+            <ChevronDown size={13} />
             <GitCommitHorizontal size={16} />
           </span>
           <strong>Create commit</strong>
@@ -144,9 +144,10 @@ export function CommitPanel({
               type="button"
               aria-label="Collapse create commit panel"
               title="Collapse create commit panel"
+              aria-expanded="true"
               onClick={onCollapse}
             >
-              <ChevronRight size={14} />
+              <ChevronUp size={14} />
             </button>
           )}
         </span>
@@ -210,7 +211,7 @@ export function CommitPanel({
         </label>
       )}
       <ActionError error={operation.error} title="Commit could not be queued" />
-      <label className="commit-field">
+      <label className="commit-field commit-field--summary">
         <span>
           Summary <small>{summary.length}/72</small>
         </span>
@@ -221,16 +222,22 @@ export function CommitPanel({
           placeholder="Describe the change in imperative mood"
         />
       </label>
-      <label className="commit-field commit-field--body">
-        <span>
+      <details className="commit-description">
+        <summary>
           Description <small>optional</small>
-        </span>
-        <textarea
-          value={body}
-          onChange={(event) => setBody(event.target.value)}
-          placeholder="Why was this change necessary?"
-        />
-      </label>
+        </summary>
+        <label className="commit-field commit-field--body">
+          <span>
+            Description <small>optional</small>
+          </span>
+          <textarea
+            rows={2}
+            value={body}
+            onChange={(event) => setBody(event.target.value)}
+            placeholder="Why was this change necessary?"
+          />
+        </label>
+      </details>
       <div className="commit-panel__footer">
         <span>
           {mode === "staged"

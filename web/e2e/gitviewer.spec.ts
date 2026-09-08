@@ -319,19 +319,21 @@ test("switches repositories from the top-bar title", async ({ page }) => {
   await expect(repositoryHeader.getByText("beta-clean", { exact: true })).toBeVisible();
 });
 
-test("starts the commit composer collapsed and expands it on demand", async ({ page }) => {
+test("keeps the commit composer compact above the working copy", async ({ page }) => {
   await openAlpha(page);
 
   const diffPane = page.locator(".changes-diff-pane");
-  const commitPane = page.locator(".changes-commit-pane");
+  await expect(page.getByLabel("Commit composer", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Collapse create commit panel" }).click();
+  const commitPane = page.locator(".commit-panel-rail, .commit-panel");
   await expect(page.getByRole("button", { name: /Expand create commit panel/ })).toBeVisible();
 
   const collapsedDiff = await diffPane.boundingBox();
   const collapsedCommit = await commitPane.boundingBox();
   if (!collapsedDiff || !collapsedCommit) throw new Error("Collapsed panes are unavailable");
 
-  expect(collapsedCommit.width).toBeCloseTo(56, 0);
-  expect(collapsedCommit.x + collapsedCommit.width).toBeCloseTo(page.viewportSize()!.width, 0);
+  expect(collapsedCommit.height).toBeLessThanOrEqual(36);
+  expect(collapsedCommit.y + collapsedCommit.height).toBeLessThanOrEqual(collapsedDiff.y + 1);
 
   await page.getByRole("button", { name: /Expand create commit panel/ }).click();
   await expect(page.getByLabel("Commit composer")).toBeVisible();
@@ -339,8 +341,9 @@ test("starts the commit composer collapsed and expands it on demand", async ({ p
   const expandedDiff = await diffPane.boundingBox();
   const expandedCommit = await commitPane.boundingBox();
   if (!expandedDiff || !expandedCommit) throw new Error("Expanded panes are unavailable");
-  expect(expandedCommit.width).toBeGreaterThan(collapsedCommit.width + 150);
-  expect(expandedDiff.width).toBeLessThan(collapsedDiff.width - 150);
+  expect(expandedCommit.height).toBeLessThanOrEqual(100);
+  expect(expandedCommit.y + expandedCommit.height).toBeLessThanOrEqual(expandedDiff.y + 1);
+  expect(expandedDiff.width).toBeCloseTo(collapsedDiff.width, 0);
 
   await page.getByRole("button", { name: "Collapse create commit panel" }).click();
   await expect(page.getByRole("button", { name: /Expand create commit panel/ })).toBeVisible();

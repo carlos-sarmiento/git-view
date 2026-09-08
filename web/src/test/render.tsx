@@ -7,9 +7,10 @@ export function renderWithClient(ui: ReactElement) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  const result = render(
     <QueryClientProvider client={client}>
       <ToastProvider>{ui}</ToastProvider>
     </QueryClientProvider>,
   );
+  return { ...result, client };
 }

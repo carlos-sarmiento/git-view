@@ -15,7 +15,7 @@ beforeEach(() => {
     lineWrapping: true,
     paneLayouts: {
       ...defaultSyncedUIPreferences.paneLayouts,
-      changes: [25, 49, 26],
+      changes: [25, 75],
     },
   });
   vi.spyOn(api, "repository").mockResolvedValue(getMockRepository("gitviewer"));
@@ -65,36 +65,44 @@ describe("ChangesWorkspace commit panel", () => {
 
     expect(await screen.findByText("Working tree clean")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Collapsed commit composer")).toBeInTheDocument();
   });
 
-  it("starts as a right rail and can expand without replacing workspace panes", async () => {
+  it("opens on staging and closes when the index clears", async () => {
+    vi.mocked(api.status).mockResolvedValue({ ...mockStatus, files: [] });
+    const { client } = renderWithClient(<ChangesWorkspace repositoryId="gitviewer" />);
+    await screen.findByText("Working tree clean");
+    expect(screen.getByLabelText("Collapsed commit composer")).toBeInTheDocument();
+    vi.mocked(api.status).mockResolvedValue(mockStatus);
+    await client.invalidateQueries({ queryKey: ["status", "gitviewer"] });
+    expect(await screen.findByLabelText("Commit composer")).toBeInTheDocument();
+    vi.mocked(api.status).mockResolvedValue({ ...mockStatus, files: [] });
+    await client.invalidateQueries({ queryKey: ["status", "gitviewer"] });
+    expect(await screen.findByLabelText("Collapsed commit composer")).toBeInTheDocument();
+  });
+
+  it("auto-expands for staged files above the two unchanged workspace panes", async () => {
     const { container } = renderWithClient(<ChangesWorkspace repositoryId="gitviewer" />);
 
     const listPane = container.querySelector<HTMLElement>(".changes-list-pane");
     const diffPane = container.querySelector<HTMLElement>(".changes-diff-pane");
-    const commitPane = container.querySelector<HTMLElement>(".changes-commit-pane");
     expect(listPane).not.toBeNull();
     expect(diffPane).not.toBeNull();
-    expect(commitPane).not.toBeNull();
-    expect(container.querySelectorAll(".resize-handle")).toHaveLength(2);
+    expect(container.querySelector(".changes-commit-pane")).toBeNull();
+    expect(container.querySelectorAll(".resize-handle")).toHaveLength(1);
 
     const lineWrappingButton = await screen.findByRole("button", {
       name: "Disable line wrapping",
     });
-    expect(
-      screen.getByRole("button", { name: "Expand create commit panel, 4 staged files" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByLabelText("Commit composer")).toBeInTheDocument();
     expect(container.querySelector(".changes-list-pane")).toBe(listPane);
     expect(container.querySelector(".changes-diff-pane")).toBe(diffPane);
-    expect(container.querySelector(".changes-commit-pane")).toBe(commitPane);
-    expect(container.querySelectorAll(".resize-handle")).toHaveLength(2);
-    expect(diffPane).toHaveClass("is-commit-panel-collapsed");
-    expect(commitPane).toHaveClass("is-commit-panel-collapsed");
-    expect(container.querySelectorAll(".resize-handle")[1]).toHaveClass(
-      "is-commit-panel-collapsed",
+    expect(container.querySelector(".changes-workspace")?.firstElementChild).toBe(
+      screen.getByLabelText("Commit composer"),
     );
     expect(screen.getByRole("button", { name: "Disable line wrapping" })).toBe(lineWrappingButton);
 
+    fireEvent.click(screen.getByRole("button", { name: "Collapse create commit panel" }));
     fireEvent.click(
       screen.getByRole("button", {
         name: "Expand create commit panel, 4 staged files",
@@ -102,12 +110,9 @@ describe("ChangesWorkspace commit panel", () => {
     );
     expect(screen.getByLabelText("Commit composer")).toBeInTheDocument();
     expect(container.querySelector(".changes-diff-pane")).toBe(diffPane);
-    expect(diffPane).not.toHaveClass("is-commit-panel-collapsed");
-    expect(commitPane).not.toHaveClass("is-commit-panel-collapsed");
     expect(screen.getByRole("button", { name: "Disable line wrapping" })).toBe(lineWrappingButton);
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse create commit panel" }));
-    expect(diffPane).toHaveClass("is-commit-panel-collapsed");
-    expect(commitPane).toHaveClass("is-commit-panel-collapsed");
+    expect(screen.getByLabelText("Collapsed commit composer")).toBeInTheDocument();
   }, 20_000);
 });

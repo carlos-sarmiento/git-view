@@ -40,7 +40,7 @@ export const defaultSyncedUIPreferences: SyncedUIPreferences = {
   railCollapsed: false,
   lineWrapping: true,
   paneLayouts: {
-    changes: [25, 49, 26],
+    changes: [25, 75],
     history: [72, 28],
     files: [24, 76],
   },
@@ -60,7 +60,7 @@ const attentionFilters: AttentionFilter[] = [
 ];
 
 const layoutBounds: Record<PaneLayoutKey, { minimums: number[]; maximums: number[] }> = {
-  changes: { minimums: [18, 34, 20], maximums: [38, 62, 36] },
+  changes: { minimums: [18, 62], maximums: [38, 82] },
   history: { minimums: [58, 22], maximums: [78, 42] },
   files: { minimums: [16, 64], maximums: [36, 84] },
 };
@@ -97,6 +97,15 @@ export function normalizeUIPreferences(
     !Array.isArray(candidate.paneLayouts)
       ? (candidate.paneLayouts as Record<string, unknown>)
       : {};
+  // Reclaim the old commit sidebar width for the diff pane.
+  const oldChanges = paneLayouts.changes;
+  const changes =
+    Array.isArray(oldChanges) &&
+    oldChanges.length === 3 &&
+    oldChanges.every((size) => typeof size === "number" && Number.isFinite(size)) &&
+    Math.abs(oldChanges.reduce((sum, size) => sum + size, 0) - 100) < 0.5
+      ? [oldChanges[0], oldChanges[1] + oldChanges[2]]
+      : oldChanges;
   return {
     version: uiPreferencesVersion,
     theme:
@@ -136,8 +145,8 @@ export function normalizeUIPreferences(
         : fallback.lineWrapping
       : true,
     paneLayouts: {
-      changes: isValidPaneLayout("changes", paneLayouts.changes)
-        ? [...paneLayouts.changes]
+      changes: isValidPaneLayout("changes", changes)
+        ? [...changes]
         : [...fallback.paneLayouts.changes],
       history: isValidPaneLayout("history", paneLayouts.history)
         ? [...paneLayouts.history]

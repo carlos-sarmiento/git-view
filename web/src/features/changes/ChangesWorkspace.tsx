@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import {
   useConfirmDiscard,
@@ -10,7 +10,7 @@ import {
 } from "../../api/queries";
 import type { DiscardPreview } from "../../api/types";
 import { useSyncedPanelLayout } from "../../app/panelLayouts";
-import { ButtonSpinner, DialogFrame, cx } from "../../design-system/primitives";
+import { ButtonSpinner, DialogFrame } from "../../design-system/primitives";
 import { repositoryOperationsInFlight } from "../operations/operationActivity";
 import { ChangeList } from "./ChangeList";
 import { CommitPanel } from "./CommitPanel";
@@ -34,6 +34,9 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
   const panelLayout = useSyncedPanelLayout("changes");
   const files = status?.files ?? [];
   const stagedCount = files.filter((file) => file.staged).length;
+  useEffect(() => {
+    setCommitPanelCollapsed(stagedCount === 0);
+  }, [stagedCount]);
   const publishedLikely = Boolean(repository?.upstream && repository.ahead === 0);
   const activeOperation = repositoryOperationsInFlight(operations, repositoryId)[0];
   const repositoryBusy =
@@ -62,67 +65,50 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
   const actionError = operation.error ?? previewDiscard.error ?? confirmDiscard.error;
   return (
     <>
-      <PanelGroup
-        ref={panelLayout.groupRef}
-        direction="horizontal"
-        onLayout={panelLayout.onLayout}
-        className="workspace-panels"
-      >
-        <Panel
-          className={cx("changes-list-pane", commitPanelCollapsed && "is-commit-panel-collapsed")}
-          defaultSize={panelLayout.layout[0]}
-          minSize={18}
-          maxSize={38}
-          style={
-            {
-              "--collapsed-list-size": `${panelLayout.layout[0]}%`,
-            } as CSSProperties
-          }
-        >
-          <ChangeList
-            files={files}
-            loading={statusLoading && !status}
-            statusError={statusError}
-            retryingStatus={statusFetching && Boolean(statusError)}
-            onRetryStatus={() => void refetchStatus()}
-            onAction={onAction}
-            error={actionError}
-            pendingAction={
-              operation.isPending
-                ? operation.variables?.operation
-                : previewDiscard.isPending || confirmDiscard.isPending
-                  ? "discard"
-                  : (activeOperation?.kind ?? null)
-            }
-          />
-        </Panel>
-        <PanelResizeHandle className="resize-handle" />
-        <Panel
-          className={cx("changes-diff-pane", commitPanelCollapsed && "is-commit-panel-collapsed")}
-          defaultSize={panelLayout.layout[1]}
-          minSize={34}
-        >
-          <DiffViewer repositoryId={repositoryId} />
-        </Panel>
-        <PanelResizeHandle
-          className={cx("resize-handle", commitPanelCollapsed && "is-commit-panel-collapsed")}
+      <div className="changes-workspace">
+        <CommitPanel
+          repositoryId={repositoryId}
+          stagedCount={stagedCount}
+          publishedLikely={publishedLikely}
+          collapsed={commitPanelCollapsed}
+          onCollapse={() => setCommitPanelCollapsed(true)}
+          onExpand={() => setCommitPanelCollapsed(false)}
         />
-        <Panel
-          className={cx("changes-commit-pane", commitPanelCollapsed && "is-commit-panel-collapsed")}
-          defaultSize={panelLayout.layout[2]}
-          minSize={20}
-          maxSize={36}
+        <PanelGroup
+          ref={panelLayout.groupRef}
+          direction="horizontal"
+          onLayout={panelLayout.onLayout}
+          className="workspace-panels"
         >
-          <CommitPanel
-            repositoryId={repositoryId}
-            stagedCount={stagedCount}
-            publishedLikely={publishedLikely}
-            collapsed={commitPanelCollapsed}
-            onCollapse={() => setCommitPanelCollapsed(true)}
-            onExpand={() => setCommitPanelCollapsed(false)}
-          />
-        </Panel>
-      </PanelGroup>
+          <Panel
+            className="changes-list-pane"
+            defaultSize={panelLayout.layout[0]}
+            minSize={18}
+            maxSize={38}
+          >
+            <ChangeList
+              files={files}
+              loading={statusLoading && !status}
+              statusError={statusError}
+              retryingStatus={statusFetching && Boolean(statusError)}
+              onRetryStatus={() => void refetchStatus()}
+              onAction={onAction}
+              error={actionError}
+              pendingAction={
+                operation.isPending
+                  ? operation.variables?.operation
+                  : previewDiscard.isPending || confirmDiscard.isPending
+                    ? "discard"
+                    : (activeOperation?.kind ?? null)
+              }
+            />
+          </Panel>
+          <PanelResizeHandle className="resize-handle" />
+          <Panel className="changes-diff-pane" defaultSize={panelLayout.layout[1]} minSize={62}>
+            <DiffViewer repositoryId={repositoryId} />
+          </Panel>
+        </PanelGroup>
+      </div>
       <DialogFrame
         open={Boolean(discardPreview)}
         eyebrow="Destructive Git action"
