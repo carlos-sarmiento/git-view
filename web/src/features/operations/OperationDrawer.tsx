@@ -9,6 +9,7 @@ import {
   TerminalSquare,
   X,
 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useCancelOperation, useOperations, useRepositories } from "../../api/queries";
 import type { OperationStateSnapshot } from "../../api/types";
 import { relativeTime } from "../../app/format";
@@ -84,10 +85,43 @@ export function OperationDrawer() {
   const { data: repositories = [] } = useRepositories();
   const cancelOperation = useCancelOperation();
   const { operationDrawerOpen, setOperationDrawerOpen } = useUIStore();
+  const [drawerHeight, setDrawerHeight] = useState(245);
+  const [maximumHeight, setMaximumHeight] = useState(() => Math.floor(window.innerHeight * 0.75));
+  const drag = useRef<{ y: number; height: number } | null>(null);
+  const resizeDrawer = (height: number) =>
+    setDrawerHeight(Math.max(120, Math.min(maximumHeight, height)));
+  useEffect(() => {
+    const onResize = () => {
+      const maximum = Math.floor(window.innerHeight * 0.75);
+      setMaximumHeight(maximum);
+      setDrawerHeight((height) => Math.min(height, maximum));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const active = operations.filter(
     (operation) => operation.status === "running" || operation.status === "queued",
   );
-  const failures = operations.filter((operation) => operation.status === "failed");
+  const [, refreshClock] = useState(0);
+  const now = Date.now();
+  const hour = 60 * 60 * 1000;
+  const failures = operations.filter((operation) => {
+    const completed = Date.parse(operation.completedAt ?? operation.createdAt);
+    return operation.status === "failed" && completed <= now && completed > now - hour;
+  });
+  // Expire the count even when no operations arrive and polling is idle.
+  useEffect(() => {
+    const expirations = operations
+      .filter((operation) => operation.status === "failed")
+      .map((operation) => Date.parse(operation.completedAt ?? operation.createdAt) + hour)
+      .filter((expiration) => expiration > now && expiration <= now + hour);
+    if (!expirations.length) return;
+    const timer = window.setTimeout(
+      () => refreshClock((tick) => tick + 1),
+      Math.max(1, Math.min(...expirations) - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [operations, now, hour]);
   const repositoryNames = new Map(
     repositories.map((repository) => [repository.id, repository.alias || repository.name]),
   );
@@ -98,7 +132,53 @@ export function OperationDrawer() {
     <aside
       className={cx("operation-drawer", operationDrawerOpen && "is-open")}
       aria-label="Git operation history"
+      style={operationDrawerOpen ? { height: Math.min(drawerHeight, maximumHeight) } : undefined}
     >
+      {operationDrawerOpen && (
+        <div
+          className="operation-drawer__resize"
+          role="separator"
+          tabIndex={0}
+          aria-label="Resize operations drawer"
+          aria-orientation="horizontal"
+          aria-controls="operation-list"
+          aria-valuemin={120}
+          aria-valuemax={maximumHeight}
+          aria-valuenow={Math.min(drawerHeight, maximumHeight)}
+          title="Drag to resize · Arrow keys to adjust"
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            event.currentTarget.focus();
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = { y: event.clientY, height: Math.min(drawerHeight, maximumHeight) };
+          }}
+          onPointerMove={(event) => {
+            if (drag.current) resizeDrawer(drag.current.height + drag.current.y - event.clientY);
+          }}
+          onPointerUp={(event) => {
+            drag.current = null;
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+              event.currentTarget.releasePointerCapture(event.pointerId);
+            }
+          }}
+          onLostPointerCapture={() => {
+            drag.current = null;
+          }}
+          onKeyDown={(event) => {
+            const heights: Record<string, number> = {
+              ArrowUp: drawerHeight + 32,
+              ArrowDown: drawerHeight - 32,
+              Home: 120,
+              End: maximumHeight,
+            };
+            if (event.key in heights) {
+              event.preventDefault();
+              resizeDrawer(heights[event.key]);
+            }
+          }}
+        />
+      )}
       <button
         type="button"
         className="operation-strip"
@@ -117,10 +197,9 @@ export function OperationDrawer() {
             </span>
           )}
           {failures.length > 0 && (
-            <Pill tone="danger">
-              <AlertTriangle size={11} />
-              {failures.length} recent failure{failures.length === 1 ? "" : "s"}
-            </Pill>
+            <span className="operation-strip__errors">
+              {failures.length} error{failures.length === 1 ? "" : "s"} · past hour
+            </span>
           )}
         </span>
         <span className="operation-strip__latest">
@@ -146,7 +225,7 @@ export function OperationDrawer() {
         {operationDrawerOpen ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
       </button>
       {operationDrawerOpen && (
-        <div className="operation-list">
+        <div className="operation-list" id="operation-list">
           <ActionError error={cancelOperation.error} title="Operation could not be cancelled" />
           {operations.map((operation) => {
             const Icon = operationIcon[operation.status];

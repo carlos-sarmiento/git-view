@@ -349,6 +349,27 @@ test("keeps the commit composer compact above the working copy", async ({ page }
   await expect(page.getByRole("button", { name: /Expand create commit panel/ })).toBeVisible();
 });
 
+test("resizes the operations drawer from its top edge", async ({ page }) => {
+  await openAlpha(page);
+  const drawer = page.getByRole("complementary", { name: "Git operation history" });
+  const toggle = drawer.getByRole("button", { name: /Operations/ });
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  const handle = page.getByRole("separator", { name: "Resize operations drawer" });
+  const before = await drawer.boundingBox();
+  const grip = await handle.boundingBox();
+  if (!before || !grip) throw new Error("Drawer resize handle is unavailable");
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 - 150, { steps: 8 });
+  await page.mouse.up();
+  const after = await drawer.boundingBox();
+  expect(after!.height).toBeCloseTo(before.height + 150, 0);
+  expect(after!.y + after!.height).toBeCloseTo(page.viewportSize()!.height, 0);
+  await toggle.click();
+  await toggle.click();
+  expect((await drawer.boundingBox())!.height).toBeCloseTo(after!.height, 0);
+});
+
 test("shows distinct staged and unstaged baselines for one mixed file", async ({ page }) => {
   await openAlpha(page);
 

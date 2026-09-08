@@ -3306,6 +3306,8 @@ button[aria-busy="true"] .button-spinner {
 
 /* Operation drawer */
 .operation-drawer {
+  display: flex;
+  flex-direction: column;
   position: relative;
   z-index: 30;
   flex: 0 0 auto;
@@ -3313,10 +3315,29 @@ button[aria-busy="true"] .button-spinner {
   border-top: 1px solid var(--line-strong);
   box-shadow: 0 -8px 30px rgb(0 0 0 / 0.12);
 }
+.operation-drawer__resize {
+  position: absolute;
+  z-index: 1;
+  inset: -4px 0 auto;
+  height: 8px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.operation-drawer__resize::after {
+  position: absolute;
+  inset: 3px 0;
+  content: "";
+  background: var(--line-strong);
+}
+.operation-drawer__resize:hover::after,
+.operation-drawer__resize:focus-visible::after {
+  background: var(--accent);
+}
 .operation-strip {
   display: grid;
   width: 100%;
   height: 34px;
+  flex: 0 0 34px;
   grid-template-columns: auto 1fr auto;
   align-items: center;
   gap: 18px;
@@ -3352,8 +3373,14 @@ button[aria-busy="true"] .button-spinner {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.operation-strip__errors {
+  color: var(--text-3);
+  font-size: 10px;
+  font-weight: 400;
+}
 .operation-list {
-  max-height: 210px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 5px;
   background: var(--surface-0);
