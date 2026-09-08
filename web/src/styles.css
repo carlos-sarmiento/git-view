@@ -2433,18 +2433,29 @@ button[aria-busy="true"] .button-spinner {
   flex: 1;
   min-height: 0;
 }
+.changes-list-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.changes-list-pane > .change-list {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
 .commit-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 5px 10px;
+  gap: 4px 6px;
   height: auto;
   max-height: 45%;
   flex: 0 0 auto;
-  padding: 5px 12px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--line);
   overflow: auto;
 }
 .commit-panel > header {
+  grid-column: 1 / -1;
   display: flex;
   min-height: 26px;
   align-items: center;
@@ -2474,6 +2485,9 @@ button[aria-busy="true"] .button-spinner {
   gap: 2px;
 }
 .commit-panel__mode {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  flex-wrap: wrap;
   display: flex;
   gap: 3px;
   align-self: center;
@@ -2486,7 +2500,7 @@ button[aria-busy="true"] .button-spinner {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 2px 7px;
+  padding: 2px 4px;
   color: var(--text-3);
   font-size: 12px;
   background: var(--surface-0);
@@ -2565,7 +2579,7 @@ button[aria-busy="true"] .button-spinner {
   justify-content: space-between;
   gap: 8px;
   grid-column: 2;
-  grid-row: 2;
+  grid-row: 3;
   align-self: end;
   color: var(--text-3);
   font-size: 11px;
@@ -2575,7 +2589,7 @@ button[aria-busy="true"] .button-spinner {
 }
 .commit-field--summary {
   grid-column: 1;
-  grid-row: 2;
+  grid-row: 3;
 }
 .commit-field--summary > span {
   position: absolute;

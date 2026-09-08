@@ -333,7 +333,8 @@ test("keeps the commit composer compact above the working copy", async ({ page }
   if (!collapsedDiff || !collapsedCommit) throw new Error("Collapsed panes are unavailable");
 
   expect(collapsedCommit.height).toBeLessThanOrEqual(36);
-  expect(collapsedCommit.y + collapsedCommit.height).toBeLessThanOrEqual(collapsedDiff.y + 1);
+  expect(collapsedCommit.y).toBeCloseTo(collapsedDiff.y, 0);
+  expect(collapsedCommit.x + collapsedCommit.width).toBeLessThanOrEqual(collapsedDiff.x);
 
   await page.getByRole("button", { name: /Expand create commit panel/ }).click();
   await expect(page.getByLabel("Commit composer")).toBeVisible();
@@ -341,8 +342,13 @@ test("keeps the commit composer compact above the working copy", async ({ page }
   const expandedDiff = await diffPane.boundingBox();
   const expandedCommit = await commitPane.boundingBox();
   if (!expandedDiff || !expandedCommit) throw new Error("Expanded panes are unavailable");
-  expect(expandedCommit.height).toBeLessThanOrEqual(100);
-  expect(expandedCommit.y + expandedCommit.height).toBeLessThanOrEqual(expandedDiff.y + 1);
+  expect(expandedCommit.height).toBeLessThanOrEqual(140);
+  expect(expandedCommit.y).toBeCloseTo(expandedDiff.y, 0);
+  expect(expandedCommit.x + expandedCommit.width).toBeLessThanOrEqual(expandedDiff.x);
+  expect(expandedDiff.height).toBeCloseTo(collapsedDiff.height, 0);
+  const fileList = await page.getByLabel("Changed files").boundingBox();
+  expect(fileList!.y).toBeCloseTo(expandedCommit.y + expandedCommit.height, 0);
+  expect(fileList!.width).toBeCloseTo(expandedCommit.width, 0);
   expect(expandedDiff.width).toBeCloseTo(collapsedDiff.width, 0);
 
   await page.getByRole("button", { name: "Collapse create commit panel" }).click();

@@ -81,7 +81,7 @@ describe("ChangesWorkspace commit panel", () => {
     expect(await screen.findByLabelText("Collapsed commit composer")).toBeInTheDocument();
   });
 
-  it("auto-expands for staged files above the two unchanged workspace panes", async () => {
+  it("auto-expands for staged files above the file list inside its sidebar", async () => {
     const { container } = renderWithClient(<ChangesWorkspace repositoryId="gitviewer" />);
 
     const listPane = container.querySelector<HTMLElement>(".changes-list-pane");
@@ -97,9 +97,7 @@ describe("ChangesWorkspace commit panel", () => {
     expect(await screen.findByLabelText("Commit composer")).toBeInTheDocument();
     expect(container.querySelector(".changes-list-pane")).toBe(listPane);
     expect(container.querySelector(".changes-diff-pane")).toBe(diffPane);
-    expect(container.querySelector(".changes-workspace")?.firstElementChild).toBe(
-      screen.getByLabelText("Commit composer"),
-    );
+    expect(listPane?.firstElementChild).toBe(screen.getByLabelText("Commit composer"));
     expect(screen.getByRole("button", { name: "Disable line wrapping" })).toBe(lineWrappingButton);
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse create commit panel" }));

@@ -66,14 +66,6 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
   return (
     <>
       <div className="changes-workspace">
-        <CommitPanel
-          repositoryId={repositoryId}
-          stagedCount={stagedCount}
-          publishedLikely={publishedLikely}
-          collapsed={commitPanelCollapsed}
-          onCollapse={() => setCommitPanelCollapsed(true)}
-          onExpand={() => setCommitPanelCollapsed(false)}
-        />
         <PanelGroup
           ref={panelLayout.groupRef}
           direction="horizontal"
@@ -86,6 +78,14 @@ export function ChangesWorkspace({ repositoryId }: { repositoryId: string }) {
             minSize={18}
             maxSize={38}
           >
+            <CommitPanel
+              repositoryId={repositoryId}
+              stagedCount={stagedCount}
+              publishedLikely={publishedLikely}
+              collapsed={commitPanelCollapsed}
+              onCollapse={() => setCommitPanelCollapsed(true)}
+              onExpand={() => setCommitPanelCollapsed(false)}
+            />
             <ChangeList
               files={files}
               loading={statusLoading && !status}
