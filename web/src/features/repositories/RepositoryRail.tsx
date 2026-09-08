@@ -348,6 +348,7 @@ export function RepositoryRail() {
           {repository.filesystemPath ?? repository.path}
         </code>
         <span className="rail-repository__branch">
+          {repository.worktree?.isLinked && <span className="worktree-kind">Worktree</span>}
           <GitBranch size={11} />
           {repository.branch ?? repository.detachedSha ?? "Detached"}
         </span>

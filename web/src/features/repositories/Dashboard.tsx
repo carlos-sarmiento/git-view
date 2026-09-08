@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   GitBranch,
+  GitFork,
   Grid2X2,
   List,
   Pin,
@@ -277,7 +278,9 @@ export function Dashboard() {
               >
                 <span className="repository-identity">
                   <span className={cx("repository-identity__mark", `is-${repository.health}`)}>
-                    {repository.pinned ? (
+                    {repository.worktree?.isLinked ? (
+                      <GitFork size={16} aria-label="Linked worktree" />
+                    ) : repository.pinned ? (
                       <Pin size={14} />
                     ) : (
                       repositoryDisplayName(repository).slice(0, 2).toUpperCase()
@@ -285,6 +288,9 @@ export function Dashboard() {
                   </span>
                   <span>
                     <strong title={repositoryDisplayName(repository)}>
+                      {repository.worktree?.isLinked && repository.pinned && (
+                        <Pin size={11} aria-label="Pinned" />
+                      )}
                       {repositoryDisplayName(repository)}
                     </strong>
                     <small title={repository.path}>
