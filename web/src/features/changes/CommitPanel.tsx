@@ -231,6 +231,7 @@ export function CommitPanel({
             Description <small>optional</small>
           </span>
           <textarea
+            aria-label="Description"
             rows={2}
             value={body}
             onChange={(event) => setBody(event.target.value)}

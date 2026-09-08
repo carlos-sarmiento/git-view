@@ -588,7 +588,7 @@ test("retains actionable details for a failed Git operation", async ({ page, req
 
   await page.goto("/");
   const drawer = page.getByRole("complementary", { name: "Git operation history" });
-  await expect(drawer).toContainText(/recent failure/i);
+  await expect(drawer).toContainText(/1 error · past hour/i);
   const failedPush = drawer
     .getByRole("group")
     .filter({ hasText: /git push/ })
