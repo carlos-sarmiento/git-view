@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GitViewer API
-  version: 2026.08.13.2
+  version: 2026.09.08
   license:
     name: Proprietary
     identifier: LicenseRef-Proprietary
@@ -277,6 +277,7 @@ paths:
       operationId: listRepositories
       tags: [Repositories]
       summary: List repository dashboard summaries, optionally filtered by text
+      description: Stale repositories are always excluded, including from worktree relationships.
       parameters:
         - name: search
           in: query
@@ -321,6 +322,7 @@ paths:
       operationId: getRepository
       tags: [Repositories]
       summary: Get repository identity and dashboard state
+      description: Returns 404 while the repository is marked stale.
       parameters:
         - $ref: "#/components/parameters/RepoId"
       responses:

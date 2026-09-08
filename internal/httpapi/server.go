@@ -926,7 +926,7 @@ func cloneScanRecord(record *scanRecord, now time.Time) scanRecord {
 }
 
 func (s *Server) listRepositories(w http.ResponseWriter, r *http.Request) {
-	stored, err := s.Store.ListRepositories(r.Context(), true)
+	stored, err := s.Store.ListRepositories(r.Context(), false)
 	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, err)
 		return
@@ -958,7 +958,7 @@ func (s *Server) listRepositories(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getRepository(w http.ResponseWriter, r *http.Request) {
 	summary, err := s.Store.GetRepository(r.Context(), r.PathValue("repoId"))
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && summary.Repository.Stale) {
 		writeProblem(w, http.StatusNotFound, errors.New("repository not found"))
 		return
 	}
@@ -977,7 +977,7 @@ func (s *Server) getRepository(w http.ResponseWriter, r *http.Request) {
 	if hasLatest {
 		latestPointer = &latest
 	}
-	repositories, err := s.Store.ListRepositories(r.Context(), true)
+	repositories, err := s.Store.ListRepositories(r.Context(), false)
 	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, err)
 		return
@@ -1361,7 +1361,7 @@ func parallelRepositorySummaries(
 
 func (s *Server) loadRepo(w http.ResponseWriter, r *http.Request) (repository.Repository, bool) {
 	summary, err := s.Store.GetRepository(r.Context(), r.PathValue("repoId"))
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && summary.Repository.Stale) {
 		writeProblem(w, http.StatusNotFound, errors.New("repository not found"))
 		return repository.Repository{}, false
 	}

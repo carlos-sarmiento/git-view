@@ -55,7 +55,8 @@ export function App() {
         <RepositoryRail />
         <div className="app-stage">
           <div className="app-stage__content">
-            {selectedRepositoryId ? (
+            {selectedRepositoryId &&
+            repositories?.some((repository) => repository.id === selectedRepositoryId) ? (
               <RepositoryWorkspace key={selectedRepositoryId} repositoryId={selectedRepositoryId} />
             ) : (
               <Dashboard />
