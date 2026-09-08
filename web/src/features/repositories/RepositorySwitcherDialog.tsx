@@ -18,6 +18,7 @@ import { RepositoryRailFilters } from "./RepositoryRail";
 import { filterRepositories, organizeRepositories } from "./repositoryFilters";
 import type { RepositoryHierarchyEntry } from "./repositoryFilters";
 import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
+import { RepositoryKind } from "./RepositoryKind";
 
 function groupRepositories(repositories: RepositoryHierarchyEntry[]) {
   const pinned = repositories.filter(({ root }) => root.pinned);
@@ -58,8 +59,8 @@ export function RepositorySwitcherDialog({
     [repositories, repositoryQuery, attentionFilter],
   );
   const organized = useMemo(
-    () => organizeRepositories(filtered, worktreesVisible),
-    [filtered, worktreesVisible],
+    () => organizeRepositories(filtered, worktreesVisible, repositories),
+    [filtered, worktreesVisible, repositories],
   );
   const { pinned, groups } = useMemo(() => groupRepositories(organized), [organized]);
   const worktreeCount = repositories.filter((repository) => repository.worktree?.isLinked).length;
@@ -69,13 +70,19 @@ export function RepositorySwitcherDialog({
     onClose();
   };
 
-  const renderRepository = ({ repository, parent, depth }: RepositoryHierarchyEntry) => (
+  const renderRepository = ({
+    repository,
+    parent,
+    depth,
+    relationship,
+  }: RepositoryHierarchyEntry) => (
     <button
       key={repository.id}
       type="button"
       className={cx(
         "rail-repository",
         repository.worktree?.isLinked && "rail-repository--worktree",
+        relationship && `repository-type--${relationship}`,
         parent && "rail-repository--nested-worktree",
         currentRepositoryId === repository.id && "is-selected",
       )}
@@ -102,6 +109,7 @@ export function RepositorySwitcherDialog({
           {repository.filesystemPath ?? repository.path}
         </code>
         <span className="rail-repository__branch">
+          <RepositoryKind kind={relationship} />
           <GitBranch size={11} />
           {repository.branch ?? repository.detachedSha ?? "Detached"}
           {repository.upstream && <span>· {repository.upstream}</span>}

@@ -81,12 +81,33 @@ export interface RepositoryHierarchyEntry {
   parent?: RepositorySummary;
   root: RepositorySummary;
   depth: number;
-  relationship?: "worktree" | "submodule";
+  relationship?: "worktree" | "submodule" | "nested";
+}
+
+export function repositoryKind(
+  repository: RepositorySummary,
+  repositories: RepositorySummary[],
+): RepositoryHierarchyEntry["relationship"] {
+  if (repository.worktree?.isLinked) return "worktree";
+  if (repository.submodule?.isSubmodule) return "submodule";
+  if (containingRepository(repository, repositories)) return "nested";
+  return undefined;
+}
+
+function containingRepository(repository: RepositorySummary, repositories: RepositorySummary[]) {
+  const path = repository.filesystemPath ?? repository.path;
+  return repositories
+    .filter((candidate) => {
+      const parentPath = (candidate.filesystemPath ?? candidate.path).replace(/\/+$/, "");
+      return candidate.id !== repository.id && path.startsWith(`${parentPath}/`);
+    })
+    .sort((a, b) => (b.filesystemPath ?? b.path).length - (a.filesystemPath ?? a.path).length)[0];
 }
 
 export function organizeRepositories(
   repositories: RepositorySummary[],
   worktreesVisible: boolean,
+  allRepositories: RepositorySummary[] = repositories,
 ): RepositoryHierarchyEntry[] {
   const visible = worktreesVisible
     ? repositories
@@ -95,7 +116,7 @@ export function organizeRepositories(
   const childrenByParent = new Map<string, RepositorySummary[]>();
   const relationshipByChild = new Map<
     string,
-    { parent: RepositorySummary; relationship: "worktree" | "submodule" }
+    { parent: RepositorySummary; relationship: "worktree" | "submodule" | "nested" }
   >();
 
   for (const repository of visible) {
@@ -105,7 +126,11 @@ export function organizeRepositories(
     const submoduleParentId = repository.submodule?.isSubmodule
       ? repository.submodule.parentRepositoryId
       : undefined;
-    const parentId = worktreeParentId ?? submoduleParentId;
+    const kind = repositoryKind(repository, allRepositories);
+    const parentId =
+      worktreeParentId ??
+      submoduleParentId ??
+      (kind === "nested" ? containingRepository(repository, allRepositories)?.id : undefined);
     const parent = parentId ? byId.get(parentId) : undefined;
     if (!parent || parent.id === repository.id) continue;
     const children = childrenByParent.get(parent.id) ?? [];
@@ -113,7 +138,7 @@ export function organizeRepositories(
     childrenByParent.set(parent.id, children);
     relationshipByChild.set(repository.id, {
       parent,
-      relationship: worktreeParentId ? "worktree" : "submodule",
+      relationship: kind!,
     });
   }
 
@@ -124,7 +149,7 @@ export function organizeRepositories(
     parent: RepositorySummary | undefined,
     root: RepositorySummary,
     depth: number,
-    relationship?: "worktree" | "submodule",
+    relationship = repositoryKind(repository, allRepositories),
   ) => {
     if (visited.has(repository.id)) return;
     visited.add(repository.id);

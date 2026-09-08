@@ -37,6 +37,7 @@ import {
 } from "./repositoryFilters";
 import type { RepositoryHierarchyEntry } from "./repositoryFilters";
 import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
+import { RepositoryKind } from "./RepositoryKind";
 
 const pinnedFilterValues = new Set<AttentionFilter>(["all", "dirty", "staged"]);
 const pinnedFilterOptions = repositoryFilterOptions.filter((filter) =>
@@ -229,8 +230,8 @@ export function RepositoryRail() {
     [repositories, repositoryQuery, attentionFilter],
   );
   const organized = useMemo(
-    () => organizeRepositories(filtered, worktreesVisible),
-    [filtered, worktreesVisible],
+    () => organizeRepositories(filtered, worktreesVisible, repositories),
+    [filtered, worktreesVisible, repositories],
   );
   const pinned = organized.filter(({ root }) => root.pinned);
   const groups = Object.entries(
@@ -315,13 +316,19 @@ export function RepositoryRail() {
     );
   }
 
-  const renderRepository = ({ repository, parent, depth }: RepositoryHierarchyEntry) => (
+  const renderRepository = ({
+    repository,
+    parent,
+    depth,
+    relationship,
+  }: RepositoryHierarchyEntry) => (
     <button
       key={repository.id}
       type="button"
       className={cx(
         "rail-repository",
         repository.worktree?.isLinked && "rail-repository--worktree",
+        relationship && `repository-type--${relationship}`,
         parent && "rail-repository--nested-worktree",
         selectedRepositoryId === repository.id && "is-selected",
       )}
@@ -348,7 +355,7 @@ export function RepositoryRail() {
           {repository.filesystemPath ?? repository.path}
         </code>
         <span className="rail-repository__branch">
-          {repository.worktree?.isLinked && <span className="worktree-kind">Worktree</span>}
+          <RepositoryKind kind={relationship} />
           <GitBranch size={11} />
           {repository.branch ?? repository.detachedSha ?? "Detached"}
         </span>

@@ -8,6 +8,58 @@ import {
 } from "./repositoryFilters";
 
 describe("repository filters", () => {
+  it("nests independent repositories by closest directory without confusing path prefixes", () => {
+    const base = mockRepositories[0];
+    const root = { ...base, id: "root", filesystemPath: "/dev/git-view" };
+    const child = { ...base, id: "child", filesystemPath: "/dev/git-view/.tmp/alpha" };
+    const grandchild = {
+      ...base,
+      id: "grandchild",
+      filesystemPath: "/dev/git-view/.tmp/alpha/inner",
+    };
+    const sibling = { ...base, id: "sibling", filesystemPath: "/dev/git-view-other" };
+    const all = [root, grandchild, child, sibling];
+    const organized = organizeRepositories(all, true);
+    expect(organized.map(({ repository }) => repository.id)).toEqual([
+      "root",
+      "child",
+      "grandchild",
+      "sibling",
+    ]);
+    expect(organized[1]).toMatchObject({
+      relationship: "nested",
+      depth: 1,
+      parent: { id: "root" },
+    });
+    expect(organized[2]).toMatchObject({
+      relationship: "nested",
+      depth: 2,
+      parent: { id: "child" },
+    });
+    expect(organized[3].relationship).toBeUndefined();
+    expect(organizeRepositories([child], true, all)[0]).toMatchObject({
+      relationship: "nested",
+      depth: 0,
+    });
+    expect(organizeRepositories(all, false)).toHaveLength(4);
+  });
+
+  it("prefers Git relationships over physical containment", () => {
+    const base = mockRepositories[0];
+    const root = { ...base, id: "root", filesystemPath: "/dev/root" };
+    const main = { ...base, id: "main", filesystemPath: "/dev/main" };
+    const linked = {
+      ...base,
+      id: "linked",
+      filesystemPath: "/dev/root/linked",
+      worktree: { isLinked: true, mainRepositoryId: "main" },
+    };
+    expect(organizeRepositories([root, main, linked], true)[2]).toMatchObject({
+      relationship: "worktree",
+      parent: { id: "main" },
+    });
+  });
+
   it("finds repositories by alias, path, and branch", () => {
     expect(filterRepositories(mockRepositories, "site", "all").map((repo) => repo.id)).toEqual([
       "site",

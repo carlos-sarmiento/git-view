@@ -36,6 +36,7 @@ import {
 } from "./repositoryFilters";
 import { DiscoveryDialog } from "./DiscoveryDialog";
 import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
+import { RepositoryKind } from "./RepositoryKind";
 
 const repositoryWindowSize = 200;
 
@@ -115,8 +116,8 @@ export function Dashboard() {
     [repositoryQuery, attentionFilter, worktreesVisible],
   );
   const organized = useMemo(
-    () => organizeRepositories(filtered, worktreesVisible),
-    [filtered, worktreesVisible],
+    () => organizeRepositories(filtered, worktreesVisible, repositories),
+    [filtered, worktreesVisible, repositories],
   );
   const visibleRepositories = useMemo(
     () => visibleRepositoryWindow(organized, visibleLimit),
@@ -264,11 +265,12 @@ export function Dashboard() {
               </div>
             ))}
           {!isLoading &&
-            visibleRepositories.map(({ repository, parent, depth }) => (
+            visibleRepositories.map(({ repository, parent, depth, relationship }) => (
               <button
                 type="button"
                 className={cx(
                   "repository-row",
+                  relationship && `repository-type--${relationship}`,
                   repository.worktree?.isLinked && "repository-row--worktree",
                   parent && "repository-row--nested-worktree",
                 )}
@@ -294,12 +296,7 @@ export function Dashboard() {
                       {repositoryDisplayName(repository)}
                     </strong>
                     <small title={repository.path}>
-                      {repository.worktree?.isLinked && (
-                        <span className="repository-worktree-label">Worktree</span>
-                      )}
-                      {repository.submodule?.isSubmodule && (
-                        <span className="repository-worktree-label">Submodule</span>
-                      )}
+                      <RepositoryKind kind={relationship} />
                       {repository.path}
                     </small>
                   </span>
