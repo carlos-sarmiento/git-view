@@ -134,6 +134,9 @@ describe("RepositoryRail worktree organization", () => {
       .getByText("orchard", { selector: ".rail-repository__name" })
       .closest("button")!;
     expect(worktree).toHaveClass("rail-repository--nested-worktree");
+    expect(worktree.querySelector(".rail-repository__name svg")).toBeNull();
+    expect(worktree.querySelector(".rail-repository__edge")).toBeNull();
+    expect(worktree.querySelector(".repository-kind")).toHaveTextContent("Worktree");
     expect(main.compareDocumentPosition(worktree) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Hide linked worktrees" }));

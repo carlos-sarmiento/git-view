@@ -54,6 +54,9 @@ describe("Dashboard triage controls", () => {
       .getByText("orchard", { selector: ".repository-identity strong" })
       .closest("button")!;
     expect(worktree).toHaveClass("repository-row--nested-worktree");
+    expect(worktree.querySelector(".repository-identity strong svg")).toBeNull();
+    expect(worktree.querySelector(".repository-identity__mark")).toBeNull();
+    expect(worktree.querySelector(".repository-kind")).toHaveTextContent("Worktree");
     expect(main.compareDocumentPosition(worktree) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Hide linked worktrees" }));

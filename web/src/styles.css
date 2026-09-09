@@ -21,6 +21,7 @@
   --accent-strong: #7cbdff;
   --accent-muted: #18344e;
   --worktree: #62c9c5;
+  --submodule: #bb9bea;
   --nested-repo: #dfb66c;
   --warning: #f2b84b;
   --warning-muted: #3a3020;
@@ -40,6 +41,7 @@
 
 :root[data-theme="light"] {
   --worktree: #267b78;
+  --submodule: #7250b0;
   --nested-repo: #926016;
   --surface-0: #f1f3f5;
   --surface-1: #f8f9fa;
@@ -620,38 +622,14 @@ kbd {
   width: calc(100% - var(--repository-depth, 1) * 14px);
   margin-left: calc(var(--repository-depth, 1) * 14px);
 }
-.rail-repository--worktree {
-  background: color-mix(in srgb, var(--worktree) 6%, var(--surface-1));
-  border: 1px dashed color-mix(in srgb, var(--worktree) 35%, var(--line));
-}
-.rail-repository--worktree:hover {
-  background: color-mix(in srgb, var(--worktree) 12%, var(--surface-hover));
-}
-.rail-repository--worktree.is-selected {
-  border-color: var(--worktree);
-}
-.repository-type--worktree {
+.repository-kind--worktree {
   --repository-kind-color: var(--worktree);
-  --repository-kind-border: dashed;
 }
-.repository-type--nested {
+.repository-kind--nested {
   --repository-kind-color: var(--nested-repo);
-  --repository-kind-border: dotted;
 }
-.rail-repository:is(.repository-type--nested, .repository-type--worktree),
-.repository-row:is(.repository-type--nested, .repository-type--worktree),
-.is-card-view .repository-row:is(.repository-type--nested, .repository-type--worktree) {
-  background: color-mix(in srgb, var(--repository-kind-color) 7%, var(--surface-1));
-  border: 1px var(--repository-kind-border)
-    color-mix(in srgb, var(--repository-kind-color) 55%, var(--line));
-}
-.rail-repository:is(.repository-type--nested, .repository-type--worktree):hover,
-.repository-row:is(.repository-type--nested, .repository-type--worktree):hover {
-  background: color-mix(in srgb, var(--repository-kind-color) 14%, var(--surface-hover));
-}
-.rail-repository:is(.repository-type--nested, .repository-type--worktree).is-selected {
-  border-color: var(--repository-kind-color);
-  background: color-mix(in srgb, var(--repository-kind-color) 18%, var(--surface-selected));
+.repository-kind--submodule {
+  --repository-kind-color: var(--submodule);
 }
 .repository-kind {
   display: inline-flex;
@@ -667,10 +645,6 @@ kbd {
   font-size: 9px;
   font-weight: 600;
   line-height: 1.3;
-}
-.repository-kind--submodule {
-  color: var(--text-2);
-  background: var(--surface-3);
 }
 .rail-repository--nested-worktree::after {
   position: absolute;
@@ -1202,18 +1176,6 @@ kbd {
 .repository-row--nested-worktree .repository-identity {
   position: relative;
   padding-left: calc(10px + var(--repository-depth, 1) * 14px);
-}
-.repository-row.repository-row--worktree,
-.is-card-view .repository-row.repository-row--worktree {
-  background: color-mix(in srgb, var(--worktree) 6%, var(--surface-1));
-  border: 1px dashed color-mix(in srgb, var(--worktree) 35%, var(--line));
-}
-.repository-row--worktree .repository-identity__mark {
-  border-style: dashed;
-}
-.repository-row--worktree .repository-worktree-label {
-  color: var(--worktree);
-  background: color-mix(in srgb, var(--worktree) 12%, var(--surface-1));
 }
 .repository-row--nested-worktree .repository-identity::before {
   position: absolute;

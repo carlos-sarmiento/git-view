@@ -1,13 +1,4 @@
-import {
-  AlertTriangle,
-  Archive,
-  Boxes,
-  CircleDot,
-  GitBranch,
-  GitFork,
-  Pin,
-  Search,
-} from "lucide-react";
+import { AlertTriangle, Archive, CircleDot, GitBranch, Pin, Search } from "lucide-react";
 import { useMemo } from "react";
 import type { CSSProperties } from "react";
 import { useRepositories } from "../../api/queries";
@@ -90,14 +81,8 @@ export function RepositorySwitcherDialog({
       aria-current={currentRepositoryId === repository.id ? "page" : undefined}
       onClick={() => chooseRepository(repository.id)}
     >
-      <span className={cx("rail-repository__edge", `is-${repository.health}`)} />
       <span className="rail-repository__main">
         <span className="rail-repository__name" title={repositoryDisplayName(repository)}>
-          {repository.pinned && <Pin size={11} aria-label="Pinned" />}
-          {repository.worktree?.isLinked && (
-            <GitFork className="worktree-icon" size={11} aria-label="Linked worktree" />
-          )}
-          {repository.submodule?.isSubmodule && <Boxes size={11} aria-label="Git submodule" />}
           {repositoryDisplayName(repository)}
         </span>
         <code

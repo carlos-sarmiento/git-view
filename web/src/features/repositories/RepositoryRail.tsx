@@ -1,13 +1,11 @@
 import {
   AlertTriangle,
   Archive,
-  Boxes,
   Check,
   ChevronLeft,
   ChevronRight,
   CircleDot,
   GitBranch,
-  GitFork,
   Home,
   MoreHorizontal,
   MonitorDown,
@@ -336,14 +334,8 @@ export function RepositoryRail() {
       onClick={() => selectRepository(repository.id)}
       aria-current={selectedRepositoryId === repository.id ? "page" : undefined}
     >
-      <span className={cx("rail-repository__edge", `is-${repository.health}`)} />
       <span className="rail-repository__main">
         <span className="rail-repository__name" title={repositoryDisplayName(repository)}>
-          {repository.pinned && <Pin size={11} aria-label="Pinned" />}
-          {repository.worktree?.isLinked && (
-            <GitFork className="worktree-icon" size={11} aria-label="Linked worktree" />
-          )}
-          {repository.submodule?.isSubmodule && <Boxes size={11} aria-label="Git submodule" />}
           {repositoryDisplayName(repository)}
         </span>
         <code
