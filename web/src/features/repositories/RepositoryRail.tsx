@@ -343,9 +343,7 @@ export function RepositoryRail() {
           {repository.worktree?.isLinked && (
             <GitFork className="worktree-icon" size={11} aria-label="Linked worktree" />
           )}
-          {repository.submodule?.isSubmodule && (
-            <Boxes size={11} aria-label="Git submodule" />
-          )}
+          {repository.submodule?.isSubmodule && <Boxes size={11} aria-label="Git submodule" />}
           {repositoryDisplayName(repository)}
         </span>
         <code
