@@ -277,6 +277,9 @@ export function Dashboard() {
                 onClick={() => selectRepository(repository.id)}
               >
                 <span className="repository-identity">
+                  <span className={cx("repository-identity__mark", `is-${repository.health}`)}>
+                    {repositoryDisplayName(repository).slice(0, 2).toUpperCase()}
+                  </span>
                   <span>
                     <strong title={repositoryDisplayName(repository)}>
                       {repositoryDisplayName(repository)}

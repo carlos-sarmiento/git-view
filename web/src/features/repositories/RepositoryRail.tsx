@@ -334,6 +334,7 @@ export function RepositoryRail() {
       onClick={() => selectRepository(repository.id)}
       aria-current={selectedRepositoryId === repository.id ? "page" : undefined}
     >
+      <span className={cx("rail-repository__edge", `is-${repository.health}`)} />
       <span className="rail-repository__main">
         <span className="rail-repository__name" title={repositoryDisplayName(repository)}>
           {repositoryDisplayName(repository)}

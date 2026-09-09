@@ -135,7 +135,7 @@ describe("RepositoryRail worktree organization", () => {
       .closest("button")!;
     expect(worktree).toHaveClass("rail-repository--nested-worktree");
     expect(worktree.querySelector(".rail-repository__name svg")).toBeNull();
-    expect(worktree.querySelector(".rail-repository__edge")).toBeNull();
+    expect(worktree.querySelector(".rail-repository__edge")).toHaveClass("is-dirty");
     expect(worktree.querySelector(".repository-kind")).toHaveTextContent("Worktree");
     expect(main.compareDocumentPosition(worktree) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 

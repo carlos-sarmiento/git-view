@@ -55,7 +55,9 @@ describe("Dashboard triage controls", () => {
       .closest("button")!;
     expect(worktree).toHaveClass("repository-row--nested-worktree");
     expect(worktree.querySelector(".repository-identity strong svg")).toBeNull();
-    expect(worktree.querySelector(".repository-identity__mark")).toBeNull();
+    expect(worktree.querySelector(".repository-identity__mark")).toHaveClass("is-dirty");
+    expect(worktree.querySelector(".repository-identity__mark")).toHaveTextContent("CO");
+    expect(worktree.querySelector(".repository-identity__mark svg")).toBeNull();
     expect(worktree.querySelector(".repository-kind")).toHaveTextContent("Worktree");
     expect(main.compareDocumentPosition(worktree) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
