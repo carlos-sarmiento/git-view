@@ -98,7 +98,7 @@ export function RepositorySwitcherDialog({
             <GitFork className="worktree-icon" size={11} aria-label="Linked worktree" />
           )}
           {repository.submodule?.isSubmodule && (
-            <Boxes className="worktree-icon" size={11} aria-label="Git submodule" />
+            <Boxes size={11} aria-label="Git submodule" />
           )}
           {repositoryDisplayName(repository)}
         </span>
