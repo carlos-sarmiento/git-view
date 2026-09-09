@@ -36,6 +36,7 @@ import {
 import type { RepositoryHierarchyEntry } from "./repositoryFilters";
 import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
 import { RepositoryKind } from "./RepositoryKind";
+import { RepositoryHierarchy } from "./RepositoryHierarchy";
 
 const pinnedFilterValues = new Set<AttentionFilter>(["all", "dirty", "staged"]);
 const pinnedFilterOptions = repositoryFilterOptions.filter((filter) =>
@@ -314,12 +315,7 @@ export function RepositoryRail() {
     );
   }
 
-  const renderRepository = ({
-    repository,
-    parent,
-    depth,
-    relationship,
-  }: RepositoryHierarchyEntry) => (
+  const renderRepository = ({ repository, depth, relationship }: RepositoryHierarchyEntry) => (
     <button
       key={repository.id}
       type="button"
@@ -327,7 +323,7 @@ export function RepositoryRail() {
         "rail-repository",
         repository.worktree?.isLinked && "rail-repository--worktree",
         relationship && `repository-type--${relationship}`,
-        parent && "rail-repository--nested-worktree",
+        depth > 0 && "rail-repository--nested-worktree",
         selectedRepositoryId === repository.id && "is-selected",
       )}
       style={{ "--repository-depth": depth } as CSSProperties}
@@ -432,7 +428,11 @@ export function RepositoryRail() {
             <h2>
               <Pin size={11} /> Pinned <span>{pinned.length}</span>
             </h2>
-            {pinned.map(renderRepository)}
+            <RepositoryHierarchy
+              key={`pinned:${repositoryQuery}:${attentionFilter}`}
+              entries={pinned}
+              renderRepository={renderRepository}
+            />
           </section>
         )}
         {groups.map(([group, items]) => (
@@ -441,7 +441,11 @@ export function RepositoryRail() {
               {group === "Archive" ? <Archive size={11} /> : <CircleDot size={11} />} {group}{" "}
               <span>{items.length}</span>
             </h2>
-            {items.map(renderRepository)}
+            <RepositoryHierarchy
+              key={`${repositoryQuery}:${attentionFilter}`}
+              entries={items}
+              renderRepository={renderRepository}
+            />
           </section>
         ))}
       </div>

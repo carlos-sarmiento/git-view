@@ -10,6 +10,7 @@ import { filterRepositories, organizeRepositories } from "./repositoryFilters";
 import type { RepositoryHierarchyEntry } from "./repositoryFilters";
 import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
 import { RepositoryKind } from "./RepositoryKind";
+import { RepositoryHierarchy } from "./RepositoryHierarchy";
 
 function groupRepositories(repositories: RepositoryHierarchyEntry[]) {
   const pinned = repositories.filter(({ root }) => root.pinned);
@@ -61,12 +62,7 @@ export function RepositorySwitcherDialog({
     onClose();
   };
 
-  const renderRepository = ({
-    repository,
-    parent,
-    depth,
-    relationship,
-  }: RepositoryHierarchyEntry) => (
+  const renderRepository = ({ repository, depth, relationship }: RepositoryHierarchyEntry) => (
     <button
       key={repository.id}
       type="button"
@@ -74,7 +70,7 @@ export function RepositorySwitcherDialog({
         "rail-repository",
         repository.worktree?.isLinked && "rail-repository--worktree",
         relationship && `repository-type--${relationship}`,
-        parent && "rail-repository--nested-worktree",
+        depth > 0 && "rail-repository--nested-worktree",
         currentRepositoryId === repository.id && "is-selected",
       )}
       style={{ "--repository-depth": depth } as CSSProperties}
@@ -168,7 +164,11 @@ export function RepositorySwitcherDialog({
             <h2>
               <Pin size={11} /> Pinned <span>{pinned.length}</span>
             </h2>
-            {pinned.map(renderRepository)}
+            <RepositoryHierarchy
+              key={`pinned:${repositoryQuery}:${attentionFilter}`}
+              entries={pinned}
+              renderRepository={renderRepository}
+            />
           </section>
         )}
         {groups.map(([group, items]) => (
@@ -177,7 +177,11 @@ export function RepositorySwitcherDialog({
               {group === "Archive" ? <Archive size={11} /> : <CircleDot size={11} />} {group}{" "}
               <span>{items.length}</span>
             </h2>
-            {items.map(renderRepository)}
+            <RepositoryHierarchy
+              key={`${repositoryQuery}:${attentionFilter}`}
+              entries={items}
+              renderRepository={renderRepository}
+            />
           </section>
         ))}
       </div>

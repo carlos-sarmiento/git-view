@@ -35,6 +35,7 @@ import {
 import { DiscoveryDialog } from "./DiscoveryDialog";
 import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
 import { RepositoryKind } from "./RepositoryKind";
+import { RepositoryHierarchy } from "./RepositoryHierarchy";
 
 const repositoryWindowSize = 200;
 
@@ -262,60 +263,65 @@ export function Dashboard() {
                 <span />
               </div>
             ))}
-          {!isLoading &&
-            visibleRepositories.map(({ repository, parent, depth, relationship }) => (
-              <button
-                type="button"
-                className={cx(
-                  "repository-row",
-                  relationship && `repository-type--${relationship}`,
-                  repository.worktree?.isLinked && "repository-row--worktree",
-                  parent && "repository-row--nested-worktree",
-                )}
-                style={{ "--repository-depth": depth } as CSSProperties}
-                key={repository.id}
-                onClick={() => selectRepository(repository.id)}
-              >
-                <span className="repository-identity">
-                  <span className={cx("repository-identity__mark", `is-${repository.health}`)}>
-                    {repositoryDisplayName(repository).slice(0, 2).toUpperCase()}
+          {!isLoading && (
+            <RepositoryHierarchy
+              key={`${repositoryQuery}:${attentionFilter}`}
+              entries={visibleRepositories}
+              renderRepository={({ repository, depth, relationship }) => (
+                <button
+                  type="button"
+                  className={cx(
+                    "repository-row",
+                    relationship && `repository-type--${relationship}`,
+                    repository.worktree?.isLinked && "repository-row--worktree",
+                    depth > 0 && "repository-row--nested-worktree",
+                  )}
+                  style={{ "--repository-depth": depth } as CSSProperties}
+                  key={repository.id}
+                  onClick={() => selectRepository(repository.id)}
+                >
+                  <span className="repository-identity">
+                    <span className={cx("repository-identity__mark", `is-${repository.health}`)}>
+                      {repositoryDisplayName(repository).slice(0, 2).toUpperCase()}
+                    </span>
+                    <span>
+                      <strong title={repositoryDisplayName(repository)}>
+                        {repositoryDisplayName(repository)}
+                      </strong>
+                      <small title={repository.path}>
+                        <RepositoryKind kind={relationship} />
+                        {repository.path}
+                      </small>
+                    </span>
                   </span>
                   <span>
-                    <strong title={repositoryDisplayName(repository)}>
-                      {repositoryDisplayName(repository)}
-                    </strong>
-                    <small title={repository.path}>
-                      <RepositoryKind kind={relationship} />
-                      {repository.path}
+                    <RepositoryStateSummary repository={repository} />
+                  </span>
+                  <span className="repository-branch">
+                    <GitBranch size={13} />
+                    <span>
+                      <strong>
+                        {repository.branch ?? repository.detachedSha ?? "Detached HEAD"}
+                      </strong>
+                      <small>{repository.upstream ?? "No upstream"}</small>
+                    </span>
+                  </span>
+                  <SyncState repository={repository} />
+                  <span className="repository-activity">
+                    <strong>{relativeTime(repository.lastActivity)}</strong>
+                    <small
+                      className={repository.lastOperation?.state === "failed" ? "is-failed" : ""}
+                    >
+                      {repository.lastOperation
+                        ? `${repository.lastOperation.kind} ${repository.lastOperation.state}`
+                        : "No recent operation"}
                     </small>
                   </span>
-                </span>
-                <span>
-                  <RepositoryStateSummary repository={repository} />
-                </span>
-                <span className="repository-branch">
-                  <GitBranch size={13} />
-                  <span>
-                    <strong>
-                      {repository.branch ?? repository.detachedSha ?? "Detached HEAD"}
-                    </strong>
-                    <small>{repository.upstream ?? "No upstream"}</small>
-                  </span>
-                </span>
-                <SyncState repository={repository} />
-                <span className="repository-activity">
-                  <strong>{relativeTime(repository.lastActivity)}</strong>
-                  <small
-                    className={repository.lastOperation?.state === "failed" ? "is-failed" : ""}
-                  >
-                    {repository.lastOperation
-                      ? `${repository.lastOperation.kind} ${repository.lastOperation.state}`
-                      : "No recent operation"}
-                  </small>
-                </span>
-                <span className="repository-row__arrow">→</span>
-              </button>
-            ))}
+                  <span className="repository-row__arrow">→</span>
+                </button>
+              )}
+            />
+          )}
           {!isLoading && visibleRepositories.length < organized.length && (
             <div className="repository-window-footer">
               <span>

@@ -622,6 +622,33 @@ kbd {
   width: calc(100% - var(--repository-depth, 1) * 14px);
   margin-left: calc(var(--repository-depth, 1) * 14px);
 }
+.repository-folder {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 10px 4px calc(10px + var(--repository-depth, 0) * 14px);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  text-align: left;
+  grid-column: 1 / -1;
+}
+.repository-folder:hover {
+  background: var(--surface-hover);
+}
+.repository-folder > span {
+  font-size: 16px;
+  font-weight: 600;
+}
+.repository-folder small {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 10px;
+}
 .repository-kind--worktree {
   --repository-kind-color: var(--worktree);
 }
