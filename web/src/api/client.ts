@@ -1,6 +1,7 @@
 import {
   getMockRepository,
   getMockCommitDetail,
+  getMockScanDetail,
   mockBranches,
   mockCommits,
   mockDiff,
@@ -33,6 +34,7 @@ import type {
   RepositoryMetadataPatch,
   RepositoryStatus,
   RepositorySummary,
+  ScanDetail,
   ScanSummary,
   TreeNode,
   UIPreferenceRecord,
@@ -441,6 +443,8 @@ interface RawScan {
     repositoriesChanged: number;
     repositoriesUnchanged: number;
   };
+  skipCounts?: Record<string, number>;
+  errorCount?: number;
   skips?: Array<{
     rootId: string;
     relativePath?: string;
@@ -825,19 +829,26 @@ function normalizeScan(raw: RawScan | ScanSummary): ScanSummary {
         : 0),
     excluded:
       candidate.excluded ??
+      candidate.skipCounts?.excluded ??
       candidate.skips?.filter((skip) => skip.category === "excluded").length ??
       0,
-    inaccessible: candidate.inaccessible ?? candidate.errors?.length ?? 0,
+    inaccessible: candidate.inaccessible ?? candidate.errorCount ?? candidate.errors?.length ?? 0,
     startedAt: candidate.startedAt ?? candidate.createdAt ?? new Date(0).toISOString(),
     completedAt: candidate.completedAt ?? undefined,
+  };
+}
+
+function normalizeScanDetail(raw: RawScan): ScanDetail {
+  return {
+    ...normalizeScan(raw),
     report: {
-      excluded: (candidate.skips ?? []).map((skip) => ({
+      excluded: (raw.skips ?? []).map((skip) => ({
         rootId: skip.rootId,
         path: skip.relativePath ?? skip.path ?? "",
         reason: skip.reason ?? skip.category,
         category: skip.category,
       })),
-      errors: (candidate.errors ?? []).map((error) => ({
+      errors: (raw.errors ?? []).map((error) => ({
         rootId: error.rootId,
         path: error.relativePath ?? error.path ?? "",
         error: error.message ?? error.error ?? "Discovery failed",
@@ -1066,10 +1077,18 @@ export const api = {
       async () =>
         unwrapList(
           await request<Array<RawScan | ScanSummary> | { items: Array<RawScan | ScanSummary> }>(
-            "/api/v1/scans",
+            "/api/v1/scans?limit=1",
           ),
         ).map(normalizeScan),
       () => mockScans,
+    ),
+  scan: (id: string, signal?: AbortSignal) =>
+    withFallback(
+      async () =>
+        normalizeScanDetail(
+          await request<RawScan>(`/api/v1/scans/${encodeURIComponent(id)}`, { signal }),
+        ),
+      () => getMockScanDetail(id),
     ),
   rescan: () =>
     withMutationFallback(

@@ -7,6 +7,7 @@ import {
   usePublicConfig,
   useRegisterRepository,
   useRescan,
+  useScan,
   useScans,
 } from "../../api/queries";
 import type { Exclusion, ScanSummary } from "../../api/types";
@@ -86,9 +87,11 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
   const activeExcludeRoot = excludeRootId || roots[0]?.id || "";
   const rootNames = useMemo(() => new Map(roots.map((root) => [root.id, root.name])), [roots]);
   const latestScan = scans[0];
+  // The scan list carries only counts; the skip report is loaded while open.
+  const reportQuery = useScan(latestScan?.id, open);
   const scanPending = rescan.isPending || latestScan?.status === "running";
-  const excludedPaths = latestScan?.report?.excluded ?? [];
-  const inaccessiblePaths = latestScan?.report?.errors ?? [];
+  const excludedPaths = reportQuery.data?.report.excluded ?? [];
+  const inaccessiblePaths = reportQuery.data?.report.errors ?? [];
 
   const submitRegister = () => {
     const error = validateRelativeDiscoveryPath(registerPath);
@@ -219,6 +222,8 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
                 </span>
                 <small>started {relativeTime(latestScan.startedAt)}</small>
               </div>
+              <DiscoveryQueryError query={reportQuery} subject="Scan report" />
+              {reportQuery.isLoading && <p className="discovery-empty">Loading scan report…</p>}
               {(latestScan.error || excludedPaths.length > 0 || inaccessiblePaths.length > 0) && (
                 <div className="scan-reason-list">
                   {latestScan.error && (

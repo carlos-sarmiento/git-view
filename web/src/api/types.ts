@@ -262,7 +262,11 @@ export interface ScanSummary {
   startedAt: string;
   completedAt?: string;
   error?: string;
-  report?: {
+}
+
+// A single scan with its skip and error report, from GET /api/v1/scans/{id}.
+export interface ScanDetail extends ScanSummary {
+  report: {
     excluded: Array<{ rootId: string; path: string; reason: string; category?: string }>;
     errors: Array<{ rootId: string; path: string; error: string }>;
   };

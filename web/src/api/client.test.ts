@@ -444,6 +444,86 @@ describe("live API client", () => {
     expect(registration).toMatchObject({ status: "completed", found: 1, visited: 0 });
   });
 
+  it("requests only the newest scan summary and normalizes its counts", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        items: [
+          {
+            id: "scan-2",
+            state: "succeeded",
+            scope: "all-roots",
+            createdAt: "2026-07-25T00:00:00Z",
+            startedAt: "2026-07-25T00:00:01Z",
+            completedAt: "2026-07-25T00:00:09Z",
+            counters: {
+              directoriesVisited: 900,
+              repositoriesAdded: 0,
+              repositoriesChanged: 1,
+              repositoriesUnchanged: 40,
+            },
+            roots: [],
+            skipCounts: { excluded: 910, "git-directory": 154, symlink: 48 },
+            errorCount: 2,
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const scans = await api.scans();
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/scans?limit=1");
+    expect(scans).toEqual([
+      {
+        id: "scan-2",
+        status: "completed",
+        visited: 900,
+        found: 41,
+        excluded: 910,
+        inaccessible: 2,
+        startedAt: "2026-07-25T00:00:01Z",
+        completedAt: "2026-07-25T00:00:09Z",
+      },
+    ]);
+  });
+
+  it("loads one scan's skip and error report", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: "scan/2",
+        state: "succeeded",
+        scope: "all-roots",
+        createdAt: "2026-07-25T00:00:00Z",
+        counters: {
+          directoriesVisited: 3,
+          repositoriesAdded: 0,
+          repositoriesChanged: 0,
+          repositoriesUnchanged: 1,
+        },
+        roots: [],
+        skipCounts: { excluded: 1 },
+        errorCount: 1,
+        skips: [
+          { rootId: "projects", relativePath: "vendor", category: "excluded", reason: "rule" },
+        ],
+        errors: [{ rootId: "projects", relativePath: "locked", message: "permission denied" }],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const scan = await api.scan("scan/2");
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/scans/scan%2F2");
+    expect(scan).toMatchObject({
+      excluded: 1,
+      inaccessible: 1,
+      report: {
+        excluded: [{ rootId: "projects", path: "vendor", reason: "rule", category: "excluded" }],
+        errors: [{ rootId: "projects", path: "locked", error: "permission denied" }],
+      },
+    });
+  });
+
   it("normalizes the OpenAPI scan shape returned by rescan", async () => {
     vi.stubGlobal(
       "fetch",

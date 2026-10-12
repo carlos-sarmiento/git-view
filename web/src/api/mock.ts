@@ -10,6 +10,7 @@ import type {
   RepositoryDetail,
   RepositoryStatus,
   RepositorySummary,
+  ScanDetail,
   ScanSummary,
   TreeNode,
 } from "./types";
@@ -514,6 +515,13 @@ export const mockScans: ScanSummary[] = [
     inaccessible: 1,
     startedAt: minutesAgo(11),
     completedAt: minutesAgo(10),
+  },
+];
+
+export function getMockScanDetail(id: string): ScanDetail {
+  const scan = mockScans.find((item) => item.id === id) ?? mockScans[0];
+  return {
+    ...scan,
     report: {
       excluded: [
         {
@@ -531,8 +539,8 @@ export const mockScans: ScanSummary[] = [
         },
       ],
     },
-  },
-];
+  };
+}
 
 export const mockPublicConfig: PublicConfig = {
   roots: [

@@ -11,6 +11,7 @@ import type {
   RepositoryMetadataPatch,
   RepositoryStatus,
   RepositorySummary,
+  ScanDetail,
   ScanSummary,
 } from "./types";
 import {
@@ -36,6 +37,8 @@ export const queryKeys = {
   operations: ["operations"] as const,
   operationState: (id: string) => ["operation-state", id] as const,
   scans: ["scans"] as const,
+  // Nested under scans so every scan-list invalidation also refreshes an open report.
+  scan: (id: string) => ["scans", id] as const,
 };
 
 export const minimumRepositoryStatusRefreshIntervalMs = 60_000;
@@ -164,6 +167,14 @@ export const useScans = () =>
       (query.state.data as ScanSummary[] | undefined)?.some((scan) => scan.status === "running")
         ? 2_000
         : false,
+  });
+export const useScan = (id: string | undefined, enabled: boolean) =>
+  useQuery({
+    queryKey: queryKeys.scan(id ?? ""),
+    queryFn: ({ signal }) => api.scan(id ?? "", signal),
+    enabled: enabled && Boolean(id),
+    refetchInterval: (query) =>
+      (query.state.data as ScanDetail | undefined)?.status === "running" ? 2_000 : false,
   });
 
 export function repositoryResourceQueryKeys(repositoryId: string) {
