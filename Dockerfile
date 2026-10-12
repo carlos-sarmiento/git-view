@@ -10,7 +10,7 @@ RUN bun install --frozen-lockfile
 COPY web/ ./
 RUN bun run build
 
-FROM golang:1.26.6-bookworm AS service-build
+FROM golang:1.26-bookworm AS service-build
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 ARG VERSION=dev
