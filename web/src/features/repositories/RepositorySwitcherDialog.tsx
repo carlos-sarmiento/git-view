@@ -2,15 +2,19 @@ import { AlertTriangle, Archive, CircleDot, GitBranch, Pin, Search } from "lucid
 import { useMemo } from "react";
 import type { CSSProperties } from "react";
 import { useRepositories } from "../../api/queries";
+import type { RepositorySummary } from "../../api/types";
 import { repositoryDisplayName } from "../../app/format";
 import { useUIStore } from "../../app/store";
 import { DialogFrame, cx } from "../../design-system/primitives";
+import { RequestErrorBanner, RequestErrorState } from "../common/RequestError";
 import { RepositoryRailFilters } from "./RepositoryRail";
 import { filterRepositories, organizeRepositories } from "./repositoryFilters";
 import type { RepositoryHierarchyEntry } from "./repositoryFilters";
 import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
 import { RepositoryKind } from "./RepositoryKind";
 import { RepositoryHierarchy } from "./RepositoryHierarchy";
+
+const noRepositories: RepositorySummary[] = [];
 
 function groupRepositories(repositories: RepositoryHierarchyEntry[]) {
   const pinned = repositories.filter(({ root }) => root.pinned);
@@ -36,7 +40,9 @@ export function RepositorySwitcherDialog({
   currentRepositoryId: string;
   onClose: () => void;
 }) {
-  const { data: repositories = [], isLoading } = useRepositories();
+  const { data, error, isLoading, isFetching, refetch } = useRepositories();
+  const repositories = data ?? noRepositories;
+  const repositoriesUnavailable = Boolean(error) && !data;
   const {
     repositoryQuery,
     setRepositoryQuery,
@@ -121,7 +127,9 @@ export function RepositorySwitcherDialog({
       footer={
         <>
           <span className="repository-switcher-summary">
-            {organized.length} of {repositories.length} repositories
+            {repositoriesUnavailable
+              ? "Repositories unavailable"
+              : `${organized.length} of ${repositories.length} repositories`}
           </span>
           <button type="button" onClick={onClose}>
             Close
@@ -152,11 +160,31 @@ export function RepositorySwitcherDialog({
       />
 
       <div className="rail-list repository-switcher-list">
+        {error && !repositoriesUnavailable && (
+          <RequestErrorBanner
+            className="rail-stale-banner"
+            error={error}
+            subject="Repositories"
+            onRetry={() => void refetch()}
+            retrying={isFetching}
+            retryLabel="Retry loading repositories"
+          />
+        )}
+        {repositoriesUnavailable && (
+          <RequestErrorState
+            compact
+            error={error}
+            subject="Repositories"
+            onRetry={() => void refetch()}
+            retrying={isFetching}
+            retryLabel="Retry loading repositories"
+          />
+        )}
         {isLoading &&
           Array.from({ length: 6 }, (_, index) => (
             <span className="rail-repository-skeleton" key={index} />
           ))}
-        {!isLoading && organized.length === 0 && (
+        {!isLoading && !repositoriesUnavailable && organized.length === 0 && (
           <div className="rail-empty">No repositories match this view.</div>
         )}
         {pinned.length > 0 && (

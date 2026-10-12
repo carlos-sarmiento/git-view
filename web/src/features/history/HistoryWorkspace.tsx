@@ -23,6 +23,7 @@ import {
   StatusPip,
   cx,
 } from "../../design-system/primitives";
+import { RequestErrorState } from "../common/RequestError";
 import { CommitGraph } from "./CommitGraph";
 
 const commitFileStatusCode = {
@@ -206,7 +207,8 @@ export function HistoryWorkspace({ repositoryId }: { repositoryId: string }) {
     () => history.data?.pages.flatMap((page) => page.items) ?? [],
     [history.data],
   );
-  const { data: status } = useRepositoryStatus(repositoryId);
+  const historyUnavailable = Boolean(history.error) && !history.data;
+  const { data: status, error: statusError } = useRepositoryStatus(repositoryId);
   const [selectedSha, setSelectedSha] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const panelLayout = useSyncedPanelLayout("history");
@@ -251,8 +253,10 @@ export function HistoryWorkspace({ repositoryId }: { repositoryId: string }) {
               />
             </label>
             <span>
-              Loaded branch history · {commits.length} commit{commits.length === 1 ? "" : "s"}
-              {query && ` · ${filtered.length} matching`}
+              {historyUnavailable
+                ? "Branch history unavailable"
+                : `Loaded branch history · ${commits.length} commit${commits.length === 1 ? "" : "s"}`}
+              {query && !historyUnavailable && ` · ${filtered.length} matching`}
             </span>
           </header>
           <div className="history-columns">
@@ -269,13 +273,28 @@ export function HistoryWorkspace({ repositoryId }: { repositoryId: string }) {
             <span className="wip-label">
               <Pill tone="info">WIP</Pill>
               <strong>Working copy</strong>
-              <small>{changeCount} changed paths</small>
+              <small>
+                {!status && statusError ? "Status unavailable" : `${changeCount} changed paths`}
+              </small>
             </span>
             <span>Local state</span>
             <span>now</span>
             <span>—</span>
           </div>
-          <ActionError error={history.error} title="Commit history could not be loaded" />
+          <ActionError
+            error={history.data ? history.error : null}
+            title="Commit history could not be loaded"
+          />
+          {historyUnavailable && (
+            <RequestErrorState
+              compact
+              error={history.error}
+              subject="Commit history"
+              onRetry={() => void history.refetch()}
+              retrying={history.isFetching}
+              retryLabel="Retry loading commit history"
+            />
+          )}
           <div className="history-scroll" ref={parentRef}>
             <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
               {virtualizer.getVirtualItems().map((virtualRow) => {

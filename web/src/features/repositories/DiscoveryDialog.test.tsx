@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../../api/client";
+import { NetworkError, api } from "../../api/client";
 import { mockExclusions, mockPublicConfig, mockScans } from "../../api/mock";
 import { renderWithClient } from "../../test/render";
 import { DiscoveryDialog } from "./DiscoveryDialog";
@@ -23,6 +23,19 @@ describe("DiscoveryDialog", () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it("labels failed discovery reads instead of reporting empty scans and exclusions", async () => {
+    vi.spyOn(api, "exclusions").mockRejectedValue(new NetworkError());
+    vi.spyOn(api, "scans").mockRejectedValue(new NetworkError());
+    renderWithClient(<DiscoveryDialog open onClose={() => {}} />);
+
+    expect(await screen.findByText("Exclusions could not be loaded")).toBeInTheDocument();
+    expect(await screen.findByText("Scan history could not be loaded")).toBeInTheDocument();
+    expect(screen.getByText("Unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("No scan recorded")).not.toBeInTheDocument();
+    expect(screen.queryByText(/No persisted exclusions/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry loading exclusions" })).toBeInTheDocument();
+  });
 
   it("shows scan reasons and validates exact-path registration before mutation", async () => {
     const user = userEvent.setup();

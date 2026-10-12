@@ -335,6 +335,88 @@ kbd {
   max-width: 420px;
   margin: 6px 0 0;
 }
+.empty-state--compact {
+  height: auto;
+  min-height: 0;
+  padding: 26px 14px;
+}
+.empty-state--compact .empty-state__icon {
+  width: 38px;
+  height: 38px;
+}
+.empty-state--compact h3 {
+  font-size: 13px;
+}
+.empty-state--compact p {
+  font-size: 11px;
+}
+/* Request failures sit on the neutral surface; color is reserved for the
+   icon ring, edge rule, and action so the state reads as an error at a glance. */
+.empty-state--danger p {
+  color: var(--text-2);
+}
+.empty-state--danger .empty-state__icon {
+  color: var(--danger);
+  background: var(--surface-2);
+  border: 2px solid var(--danger);
+}
+.request-error-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 6px 14px;
+  color: #1c0b0a;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--danger);
+  border: 1px solid var(--danger);
+  border-radius: 4px;
+}
+:root[data-theme="light"] .request-error-retry {
+  color: white;
+}
+.request-error-retry:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 86%, black);
+}
+.request-error-banner {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px 7px 12px;
+  color: var(--text-1);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--danger);
+  border-radius: 4px;
+}
+.request-error-banner > svg {
+  flex: 0 0 auto;
+  color: var(--danger);
+}
+.request-error-banner > span {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+.request-error-banner strong {
+  font-size: 12px;
+}
+.request-error-banner small {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.request-error-banner .request-error-retry {
+  flex: 0 0 auto;
+  margin-top: 0;
+  padding: 4px 10px;
+  font-size: 11px;
+}
 
 /* Repository rail */
 .repository-rail {
@@ -770,6 +852,19 @@ kbd {
   color: var(--text-3);
   text-align: center;
 }
+.rail-stale-banner {
+  margin: 2px 2px 6px;
+}
+.rail-freshness.is-error {
+  color: var(--danger);
+}
+.rail-freshness.is-error .live-dot {
+  background: var(--danger);
+  box-shadow: none;
+}
+.rail-error-button {
+  color: var(--danger);
+}
 .rail-footer {
   display: flex;
   height: 42px;
@@ -838,6 +933,28 @@ kbd {
   margin-right: 4px;
   color: var(--text-3);
   font-size: 10px;
+}
+.scan-summary.is-error {
+  color: var(--danger);
+  font-weight: 600;
+}
+.scan-summary.is-error .live-dot {
+  background: var(--danger);
+  box-shadow: none;
+}
+.dashboard-unavailable {
+  max-width: 1420px;
+  margin: 0 auto;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.dashboard-unavailable .empty-state {
+  min-height: 360px;
+}
+.dashboard-stale-banner {
+  max-width: 1420px;
+  margin: 0 auto 15px;
 }
 .is-spinning svg {
   animation: spin 800ms linear infinite;
@@ -1792,6 +1909,14 @@ button[aria-busy="true"] .button-spinner {
   gap: 6px;
   color: var(--text-3);
   font-size: 11px;
+}
+.workspace-refresh-state.is-error {
+  color: var(--danger);
+  font-weight: 600;
+}
+.workspace-refresh-state.is-error .live-dot {
+  background: var(--danger);
+  box-shadow: none;
 }
 .workspace-content {
   flex: 1;
@@ -3690,6 +3815,9 @@ button[aria-busy="true"] .button-spinner {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+.discovery-query-error {
+  margin: 8px 0;
 }
 .discovery-notice {
   display: flex;

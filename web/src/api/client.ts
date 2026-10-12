@@ -59,7 +59,17 @@ export class ApiError extends Error {
   }
 }
 
+// Raised when fetch() itself rejects: the request never produced an HTTP
+// response (DNS failure, refused connection, offline, blocked redirect).
+export class NetworkError extends Error {
+  constructor(message = "The GitViewer server could not be reached", options?: ErrorOptions) {
+    super(message, options);
+    this.name = "NetworkError";
+  }
+}
+
 const requestTimeoutMs = 30_000;
+const timeoutMessage = "Request timed out";
 
 function isAbortError(error: unknown): boolean {
   return (
@@ -75,7 +85,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   const controller = new AbortController();
   const timeout = setTimeout(
-    () => controller.abort(new DOMException("Request timed out", "AbortError")),
+    () => controller.abort(new DOMException(timeoutMessage, "AbortError")),
     requestTimeoutMs,
   );
   (timeout as { unref?: () => void }).unref?.();
@@ -88,15 +98,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   try {
-    const response = await fetch(path, {
-      ...init,
-      signal: controller.signal,
-      headers: {
-        ...(hasBody ? { "Content-Type": "application/json" } : {}),
-        ...(isMutation ? { "X-GitViewer-Request": "mutation" } : {}),
-        ...init?.headers,
-      },
-    });
+    let response: Response;
+    try {
+      response = await fetch(path, {
+        ...init,
+        signal: controller.signal,
+        headers: {
+          ...(hasBody ? { "Content-Type": "application/json" } : {}),
+          ...(isMutation ? { "X-GitViewer-Request": "mutation" } : {}),
+          ...init?.headers,
+        },
+      });
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      throw new NetworkError(undefined, { cause: error });
+    }
 
     if (!response.ok) {
       const raw = await response.text();
@@ -104,17 +120,113 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       try {
         problem = JSON.parse(raw) as ProblemResponse;
       } catch {
-        problem = { detail: raw };
+        problem = { detail: plainTextDetail(raw) };
       }
-      const detail = problem.detail || problem.gitFailure?.summary || response.statusText;
+      const detail =
+        problem.detail ||
+        problem.gitFailure?.summary ||
+        problem.title ||
+        response.statusText ||
+        `HTTP ${response.status}`;
       throw new ApiError(detail, response.status, detail, problem.gitFailure?.followUp);
     }
 
     if (response.status === 204) return undefined as T;
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      // A 200 that is not JSON usually means something in front of GitViewer
+      // (a sign-in page, captive portal, or misrouted proxy) answered instead.
+      const contentType = response.headers.get("Content-Type")?.split(";")[0] || "unknown type";
+      const detail = response.redirected
+        ? `The request was redirected and returned ${contentType} instead of GitViewer data. An authentication proxy may require signing in again.`
+        : `The server returned ${contentType} instead of GitViewer data.`;
+      throw new ApiError(detail, response.status, detail);
+    }
   } finally {
     clearTimeout(timeout);
   }
+}
+
+// Keeps short plain-text bodies (e.g. "untrusted host") and drops HTML error
+// pages, which say nothing useful once flattened into a message.
+function plainTextDetail(raw: string): string {
+  const text = raw.trim();
+  if (!text || text.length > 300 || /^<(!doctype|html|\?xml)/i.test(text)) return "";
+  return text;
+}
+
+export type RequestFailureKind =
+  "offline" | "unreachable" | "timeout" | "auth" | "rejected" | "server" | "unknown";
+
+export interface RequestFailure {
+  kind: RequestFailureKind;
+  status?: number;
+  title: string;
+  detail: string;
+}
+
+// Turns a failed query into user-facing copy that separates "the request never
+// reached the server" from "the server (or a proxy in front of it) answered
+// with an error", so a failed load is never mistaken for empty data.
+export function describeRequestFailure(error: unknown): RequestFailure {
+  const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+  if (error instanceof ApiError) {
+    const status = error.status;
+    if (status === 401 || status === 403)
+      return {
+        kind: "auth",
+        status,
+        title: `Access denied (HTTP ${status})`,
+        detail: `${error.message.replace(/\.$/, "")}. The server or an authentication proxy rejected the request; sign in again or check access rules.`,
+      };
+    if (status >= 500)
+      return {
+        kind: "server",
+        status,
+        title: `Server error (HTTP ${status})`,
+        detail: `Server response: ${error.message}`,
+      };
+    if (status >= 400)
+      return {
+        kind: "rejected",
+        status,
+        title: `Request rejected (HTTP ${status})`,
+        detail: `Server response: ${error.message}`,
+      };
+    return {
+      kind: "unknown",
+      status,
+      title: `Unexpected response (HTTP ${status})`,
+      detail: `Server response: ${error.message}`,
+    };
+  }
+  if (error instanceof NetworkError || offline)
+    return offline
+      ? {
+          kind: "offline",
+          title: "You are offline",
+          detail:
+            "This device has no network connection. GitViewer will reconnect when it returns.",
+        }
+      : {
+          kind: "unreachable",
+          title: "GitViewer server unreachable",
+          detail:
+            "The request never reached the server. Check the network connection, DNS, and that the GitViewer service is running.",
+        };
+  if (isAbortError(error) && (error as Error).message === timeoutMessage)
+    return {
+      kind: "timeout",
+      title: "GitViewer server did not respond",
+      detail: `The request timed out after ${requestTimeoutMs / 1000} seconds.`,
+    };
+  return {
+    kind: "unknown",
+    title: "Request failed",
+    detail: error instanceof Error && error.message ? error.message : "An unknown error occurred.",
+  };
 }
 
 async function withFallback<T>(live: () => Promise<T>, mock: () => T | Promise<T>): Promise<T> {

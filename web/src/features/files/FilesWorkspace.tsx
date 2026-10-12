@@ -21,6 +21,7 @@ import {
   IconButton,
   Skeleton,
 } from "../../design-system/primitives";
+import { RequestErrorState } from "../common/RequestError";
 import { FileTree } from "./FileTree";
 import { SourceViewer } from "./SourceViewer";
 import { diffBaselineForFile } from "./diffContext";
@@ -138,7 +139,10 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
               )}
             </label>
           </header>
-          <ActionError error={treeError} title="Repository files could not be loaded" />
+          <ActionError
+            error={treeQuery.data ? treeError : null}
+            title="Repository files could not be loaded"
+          />
           {treeLoading ? (
             <div className="file-tree-loading" aria-label="Loading repository files">
               <Skeleton />
@@ -155,13 +159,20 @@ export function FilesWorkspace({ repositoryId }: { repositoryId: string }) {
               onToggle={toggleDirectory}
               expandAll={Boolean(query.trim())}
             />
+          ) : treeError && !treeQuery.data ? (
+            <RequestErrorState
+              compact
+              error={treeError}
+              subject="The file tree"
+              onRetry={() => void treeQuery.refetch()}
+              retrying={treeQuery.isFetching}
+              retryLabel="Retry loading repository files"
+            />
           ) : (
             <p className="file-tree-empty">
-              {treeError
-                ? "The file tree could not be loaded. See the error notification for details."
-                : query
-                  ? "No file paths match this search."
-                  : "This repository does not contain any files."}
+              {query
+                ? "No file paths match this search."
+                : "This repository does not contain any files."}
             </p>
           )}
         </section>

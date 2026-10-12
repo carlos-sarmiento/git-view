@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "./client";
+import { ApiError, NetworkError, api, describeRequestFailure } from "./client";
 
 function jsonResponse(value: unknown, status = 200) {
   return new Response(JSON.stringify(value), {
@@ -481,5 +481,104 @@ describe("live API client", () => {
       excluded: 1,
       startedAt: "2026-07-25T00:00:01Z",
     });
+  });
+});
+
+describe("request failure reporting", () => {
+  // uiPreferences goes straight to the live request path with no mock fallback.
+  async function failureFrom(response: Response | Error) {
+    vi.stubGlobal(
+      "fetch",
+      response instanceof Error
+        ? vi.fn().mockRejectedValue(response)
+        : vi.fn().mockResolvedValue(response),
+    );
+    return api.uiPreferences().then(
+      () => {
+        throw new Error("expected the request to fail");
+      },
+      (error: unknown) => error,
+    );
+  }
+
+  it("reports a rejected fetch as an unreachable server, not an HTTP error", async () => {
+    const error = await failureFrom(new TypeError("Failed to fetch"));
+
+    expect(error).toBeInstanceOf(NetworkError);
+    expect((error as Error).cause).toBeInstanceOf(TypeError);
+    expect(describeRequestFailure(error)).toMatchObject({
+      kind: "unreachable",
+      title: "GitViewer server unreachable",
+    });
+  });
+
+  it("reports the browser offline state ahead of a generic network failure", async () => {
+    vi.stubGlobal("navigator", { ...navigator, onLine: false });
+    const error = await failureFrom(new TypeError("Failed to fetch"));
+
+    expect(describeRequestFailure(error)).toMatchObject({
+      kind: "offline",
+      title: "You are offline",
+    });
+  });
+
+  it("keeps a short plain-text server rejection such as an untrusted host", async () => {
+    const error = await failureFrom(new Response("untrusted host\n", { status: 400 }));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 400, message: "untrusted host" });
+    expect(describeRequestFailure(error)).toMatchObject({
+      kind: "rejected",
+      status: 400,
+      title: "Request rejected (HTTP 400)",
+      detail: "Server response: untrusted host",
+    });
+  });
+
+  it("classifies authentication proxy refusals separately", async () => {
+    const error = await failureFrom(
+      new Response("<html><body>Sign in</body></html>", {
+        status: 401,
+        statusText: "Unauthorized",
+      }),
+    );
+
+    expect(error).toMatchObject({ status: 401, message: "Unauthorized" });
+    expect(describeRequestFailure(error)).toMatchObject({
+      kind: "auth",
+      title: "Access denied (HTTP 401)",
+    });
+  });
+
+  it("never surfaces an HTML error page or an empty message for a server error", async () => {
+    const error = await failureFrom(
+      new Response("<!DOCTYPE html><html><body>Bad Gateway</body></html>", { status: 502 }),
+    );
+
+    expect(error).toMatchObject({ status: 502, message: "HTTP 502" });
+    expect(describeRequestFailure(error)).toMatchObject({
+      kind: "server",
+      title: "Server error (HTTP 502)",
+    });
+  });
+
+  it("rejects a successful non-JSON response instead of failing with a parse error", async () => {
+    const error = await failureFrom(
+      new Response("<html>login</html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }),
+    );
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as Error).message).toBe(
+      "The server returned text/html instead of GitViewer data.",
+    );
+  });
+
+  it("describes a timed-out request", () => {
+    expect(
+      describeRequestFailure(new DOMException("Request timed out", "AbortError")),
+    ).toMatchObject({ kind: "timeout", title: "GitViewer server did not respond" });
   });
 });

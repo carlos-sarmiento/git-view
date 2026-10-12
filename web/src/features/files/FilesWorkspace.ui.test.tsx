@@ -1,7 +1,7 @@
 import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { FileContent } from "../../api/types";
 import { useUIStore } from "../../app/store";
 import { renderWithClient } from "../../test/render";
@@ -19,8 +19,12 @@ describe("FilesWorkspace states", () => {
     expect(screen.getByLabelText("Loading repository files")).toBeInTheDocument();
   });
 
-  it("shows a bounded empty state when loading the tree fails", async () => {
-    vi.spyOn(api, "tree").mockRejectedValue(new Error("tree unavailable"));
+  it("shows a retryable error state instead of an empty tree when loading fails", async () => {
+    const user = userEvent.setup();
+    const tree = vi
+      .spyOn(api, "tree")
+      .mockRejectedValueOnce(new ApiError("repository path unavailable", 503))
+      .mockResolvedValueOnce([{ name: "README.md", path: "README.md", type: "file" }]);
     vi.spyOn(api, "status").mockResolvedValue({
       repositoryId: "repo-1",
       files: [],
@@ -28,12 +32,16 @@ describe("FilesWorkspace states", () => {
     });
     renderWithClient(<FilesWorkspace repositoryId="repo-1" />);
 
-    expect(
-      await screen.findByText(
-        "The file tree could not be loaded. See the error notification for details.",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("tree unavailable");
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("Server error (HTTP 503)");
+    expect(failure).toHaveTextContent("The file tree could not be loaded.");
+    expect(failure).toHaveTextContent("repository path unavailable");
+    expect(screen.queryByText("This repository does not contain any files.")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Retry loading repository files" }));
+    expect(await screen.findByText("README.md")).toBeInTheDocument();
+    expect(tree).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("starts collapsed and remembers open folders across workspace remounts", async () => {

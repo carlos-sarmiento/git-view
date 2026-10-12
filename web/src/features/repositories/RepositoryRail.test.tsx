@@ -2,7 +2,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "../../api/client";
+import { NetworkError, api } from "../../api/client";
 import { mockPublicConfig } from "../../api/mock";
 import type { AttentionFilter } from "../../api/types";
 import { useUIStore } from "../../app/store";
@@ -141,5 +141,26 @@ describe("RepositoryRail worktree organization", () => {
 
     await user.click(screen.getByRole("button", { name: "Hide linked worktrees" }));
     expect(screen.queryByRole("button", { name: /console-performance/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("RepositoryRail request failures", () => {
+  it("reports an unavailable index instead of zero indexed repositories", async () => {
+    useUIStore.setState({ railCollapsed: false, repositoryQuery: "", attentionFilter: "all" });
+    vi.spyOn(api, "publicConfig").mockResolvedValue(mockPublicConfig);
+    vi.spyOn(api, "repositories").mockRejectedValue(new NetworkError());
+    renderWithClient(<RepositoryRail />);
+
+    const rail = screen.getByRole("complementary", { name: "Repository navigation" });
+    expect(await within(rail).findByRole("alert")).toHaveTextContent(
+      "GitViewer server unreachable",
+    );
+    expect(within(rail).getByText("Unavailable")).toBeInTheDocument();
+    expect(within(rail).getByText("Not loaded")).toBeInTheDocument();
+    expect(within(rail).queryByText(/indexed/)).not.toBeInTheDocument();
+    expect(within(rail).queryByText("No repositories match this view.")).not.toBeInTheDocument();
+    expect(
+      within(rail).getByRole("button", { name: "Retry loading repositories" }),
+    ).toBeInTheDocument();
   });
 });

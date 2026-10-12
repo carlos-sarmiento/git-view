@@ -218,14 +218,27 @@ export function EmptyState({
   title,
   detail,
   action,
+  tone,
+  compact = false,
+  role,
 }: {
   icon: LucideIcon;
   title: string;
   detail: string;
   action?: ReactNode;
+  tone?: "danger";
+  compact?: boolean;
+  role?: "alert" | "status";
 }) {
   return (
-    <div className="empty-state">
+    <div
+      className={cx(
+        "empty-state",
+        tone && `empty-state--${tone}`,
+        compact && "empty-state--compact",
+      )}
+      role={role}
+    >
       <span className="empty-state__icon">
         <Icon size={24} />
       </span>

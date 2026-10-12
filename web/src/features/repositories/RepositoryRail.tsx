@@ -17,7 +17,7 @@ import {
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
 import { useRepositories } from "../../api/queries";
-import type { AttentionFilter } from "../../api/types";
+import type { AttentionFilter, RepositorySummary } from "../../api/types";
 import { relativeTime, repositoryDisplayName } from "../../app/format";
 import { useInstallableApp } from "../../app/install";
 import { useUIStore } from "../../app/store";
@@ -34,10 +34,12 @@ import {
   repositoryFilterOptions,
 } from "./repositoryFilters";
 import type { RepositoryHierarchyEntry } from "./repositoryFilters";
+import { RequestErrorBanner, RequestErrorState } from "../common/RequestError";
 import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
 import { RepositoryKind } from "./RepositoryKind";
 import { RepositoryHierarchy } from "./RepositoryHierarchy";
 
+const noRepositories: RepositorySummary[] = [];
 const pinnedFilterValues = new Set<AttentionFilter>(["all", "dirty", "staged"]);
 const pinnedFilterOptions = repositoryFilterOptions.filter((filter) =>
   pinnedFilterValues.has(filter.value),
@@ -207,7 +209,10 @@ export function RepositoryUpdateAge({ updatedAt }: { updatedAt: number }) {
 }
 
 export function RepositoryRail() {
-  const { data: repositories = [], isLoading, dataUpdatedAt } = useRepositories();
+  const { data, error, isLoading, isFetching, refetch, dataUpdatedAt } = useRepositories();
+  const repositories = data ?? noRepositories;
+  const repositoriesUnavailable = Boolean(error) && !data;
+  const retryRepositories = () => void refetch();
   const { canInstall, install } = useInstallableApp();
   const {
     selectedRepositoryId,
@@ -292,6 +297,20 @@ export function RepositoryRail() {
           label="Repositories needing attention"
           badge={repositories.filter((item) => item.health === "attention").length}
         />
+        {error && (
+          <IconButton
+            className="rail-error-button"
+            icon={AlertTriangle}
+            label={
+              repositoriesUnavailable
+                ? "Repositories could not be loaded. Retry"
+                : "Repository refresh failed. Retry"
+            }
+            pending={isFetching}
+            pendingLabel="Retrying repository load"
+            onClick={retryRepositories}
+          />
+        )}
         <div className="rail-spacer" />
         {canInstall && (
           <IconButton
@@ -392,7 +411,11 @@ export function RepositoryRail() {
       >
         <Home size={15} />
         <span>Overview</span>
-        <StatusPip tone="running" label={`${repositories.length} indexed`} />
+        {repositoriesUnavailable ? (
+          <StatusPip tone="attention" label="Unavailable" />
+        ) : (
+          <StatusPip tone="running" label={`${repositories.length} indexed`} />
+        )}
       </button>
 
       <label className="rail-search">
@@ -416,11 +439,31 @@ export function RepositoryRail() {
       />
 
       <div className="rail-list">
+        {error && !repositoriesUnavailable && (
+          <RequestErrorBanner
+            className="rail-stale-banner"
+            error={error}
+            subject="Repositories"
+            onRetry={retryRepositories}
+            retrying={isFetching}
+            retryLabel="Retry loading repositories"
+          />
+        )}
+        {repositoriesUnavailable && (
+          <RequestErrorState
+            compact
+            error={error}
+            subject="Repositories"
+            onRetry={retryRepositories}
+            retrying={isFetching}
+            retryLabel="Retry loading repositories"
+          />
+        )}
         {isLoading &&
           Array.from({ length: 7 }, (_, index) => (
             <span className="rail-repository-skeleton" key={index} />
           ))}
-        {!isLoading && organized.length === 0 && (
+        {!isLoading && !repositoriesUnavailable && organized.length === 0 && (
           <div className="rail-empty">No repositories match this view.</div>
         )}
         {pinned.length > 0 && (
@@ -451,8 +494,16 @@ export function RepositoryRail() {
       </div>
 
       <footer className="rail-footer">
-        <span className="rail-freshness">
-          <span className="live-dot" /> Updated <RepositoryUpdateAge updatedAt={dataUpdatedAt} />
+        <span className={cx("rail-freshness", error && "is-error")}>
+          <span className="live-dot" />
+          {repositoriesUnavailable ? (
+            "Not loaded"
+          ) : (
+            <>
+              {error ? "Stale · updated" : "Updated"}{" "}
+              <RepositoryUpdateAge updatedAt={dataUpdatedAt} />
+            </>
+          )}
         </span>
         {canInstall && (
           <IconButton

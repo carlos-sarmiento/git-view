@@ -9,15 +9,54 @@ import {
   useRescan,
   useScans,
 } from "../../api/queries";
-import type { Exclusion } from "../../api/types";
+import type { Exclusion, ScanSummary } from "../../api/types";
 import { relativeTime } from "../../app/format";
 import { ActionError, ButtonSpinner, DialogFrame, Pill, cx } from "../../design-system/primitives";
+import { RequestErrorBanner } from "../common/RequestError";
 import { validateExclusionReason, validateRelativeDiscoveryPath } from "./discoveryValidation";
 
+const noExclusions: Exclusion[] = [];
+const noScans: ScanSummary[] = [];
+
+// Inline load/refresh failure for one of the dialog's read queries. A failed
+// load is labelled as such instead of falling through to "nothing recorded".
+function DiscoveryQueryError({
+  query,
+  subject,
+}: {
+  query: {
+    error: Error | null;
+    data: unknown;
+    isFetching: boolean;
+    refetch: () => Promise<unknown>;
+  };
+  subject: string;
+}) {
+  if (!query.error) return null;
+  return (
+    <RequestErrorBanner
+      className="discovery-query-error"
+      error={query.error}
+      subject={subject}
+      title={
+        query.data === undefined
+          ? `${subject} could not be loaded`
+          : `${subject} could not be refreshed`
+      }
+      onRetry={() => void query.refetch()}
+      retrying={query.isFetching}
+      retryLabel={`Retry loading ${subject.toLowerCase()}`}
+    />
+  );
+}
+
 export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { data: config, error: configError } = usePublicConfig();
-  const { data: exclusions = [], error: exclusionsError } = useExclusions();
-  const { data: scans = [] } = useScans();
+  const configQuery = usePublicConfig();
+  const exclusionsQuery = useExclusions();
+  const scansQuery = useScans();
+  const config = configQuery.data;
+  const exclusions = exclusionsQuery.data ?? noExclusions;
+  const scans = scansQuery.data ?? noScans;
   const createExclusion = useCreateExclusion();
   const deleteExclusion = useDeleteExclusion();
   const registerRepository = useRegisterRepository();
@@ -133,8 +172,7 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
           </>
         }
       >
-        <ActionError error={configError} title="Configured roots could not be loaded" />
-        <ActionError error={exclusionsError} title="Exclusions could not be loaded" />
+        <DiscoveryQueryError query={configQuery} subject="Configured roots" />
         <ActionError error={rescan.error} title="Discovery scan could not be started" />
         {notice && (
           <div className="discovery-notice" role="status">
@@ -148,7 +186,9 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
               <Radar size={15} />
               <strong>Latest field scan</strong>
             </span>
-            {latestScan ? (
+            {scansQuery.error && !scansQuery.data ? (
+              <Pill tone="danger">Unavailable</Pill>
+            ) : latestScan ? (
               <Pill
                 tone={
                   latestScan.status === "failed"
@@ -164,6 +204,7 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
               <Pill>No scan recorded</Pill>
             )}
           </header>
+          <DiscoveryQueryError query={scansQuery} subject="Scan history" />
           {latestScan && (
             <>
               <div className="discovery-scan-metrics">
@@ -344,8 +385,9 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
               <strong>Persisted exclusions</strong>
               <small>Applied to subsequent discovery scans</small>
             </span>
-            <Pill>{exclusions.length}</Pill>
+            <Pill>{exclusionsQuery.data ? exclusions.length : "—"}</Pill>
           </header>
+          <DiscoveryQueryError query={exclusionsQuery} subject="Exclusions" />
           {exclusions.map((exclusion) => (
             <div className="exclusion-row" key={exclusion.id}>
               <span className="exclusion-row__root">
@@ -365,7 +407,7 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
               </button>
             </div>
           ))}
-          {exclusions.length === 0 && (
+          {exclusionsQuery.data?.length === 0 && (
             <p className="discovery-empty">
               No persisted exclusions. Every configured root is open.
             </p>

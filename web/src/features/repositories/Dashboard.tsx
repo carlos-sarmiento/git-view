@@ -32,12 +32,14 @@ import {
   repositoryFilterOptions,
   visibleRepositoryWindow,
 } from "./repositoryFilters";
+import { RequestErrorBanner, RequestErrorState } from "../common/RequestError";
 import { DiscoveryDialog } from "./DiscoveryDialog";
 import { WorktreeVisibilityToggle } from "./WorktreeVisibilityToggle";
 import { RepositoryKind } from "./RepositoryKind";
 import { RepositoryHierarchy } from "./RepositoryHierarchy";
 
 const repositoryWindowSize = 200;
+const noRepositories: RepositorySummary[] = [];
 
 function RepositoryStateSummary({ repository }: { repository: RepositorySummary }) {
   if (repository.operationState)
@@ -91,7 +93,10 @@ function SyncState({ repository }: { repository: RepositorySummary }) {
 }
 
 export function Dashboard() {
-  const { data: repositories = [], isLoading, refetch, isFetching } = useRepositories();
+  const { data, error, isLoading, refetch, isFetching, dataUpdatedAt } = useRepositories();
+  const repositories = data ?? noRepositories;
+  // A failed first load has no data to show; never present it as an empty index.
+  const repositoriesUnavailable = Boolean(error) && !data;
   const { data: scans = [] } = useScans();
   const {
     repositoryQuery,
@@ -141,11 +146,13 @@ export function Dashboard() {
           <p>Live Git state across every configured root and linked worktree.</p>
         </div>
         <div className="dashboard-header__actions">
-          <span className="scan-summary">
+          <span className={cx("scan-summary", error && "is-error")}>
             <span className="live-dot" />
-            {scan
-              ? `${scan.found} repositories · ${scan.visited.toLocaleString()} paths scanned`
-              : `${repositories.length} repositories indexed`}
+            {repositoriesUnavailable
+              ? "Repository index unavailable"
+              : scan
+                ? `${scan.found} repositories · ${scan.visited.toLocaleString()} paths scanned`
+                : `${repositories.length} repositories indexed`}
           </span>
           <IconButton
             icon={RefreshCw}
@@ -170,181 +177,212 @@ export function Dashboard() {
         </div>
       </header>
 
-      <section className="dashboard-metrics" aria-label="Repository summary">
-        <article className="metric metric--signal">
-          <span className="metric__label">Indexed</span>
-          <strong>{repositories.length}</strong>
-          <small>across {new Set(repositories.map((item) => item.rootName)).size} roots</small>
-        </article>
-        <article>
-          <span className="metric__label">Needs attention</span>
-          <strong>{attentionCount}</strong>
-          <small>conflict or interrupted state</small>
-        </article>
-        <article>
-          <span className="metric__label">Working copies</span>
-          <strong>{dirtyCount}</strong>
-          <small>repositories with local edits</small>
-        </article>
-        <article>
-          <span className="metric__label">Outgoing</span>
-          <strong>{aheadCount}</strong>
-          <small>branches ready to push</small>
-        </article>
-      </section>
-
-      <section className="dashboard-triage" aria-label="Find and filter repositories">
-        <label className="dashboard-search">
-          <Search size={15} aria-hidden="true" />
-          <span className="sr-only">Search repositories</span>
-          <input
-            value={repositoryQuery}
-            onChange={(event) => setRepositoryQuery(event.target.value)}
-            placeholder="Search name, alias, path, branch, upstream, remote, or group"
+      {repositoriesUnavailable ? (
+        <section className="dashboard-unavailable" aria-label="Repositories">
+          <RequestErrorState
+            error={error}
+            subject="Repositories"
+            onRetry={() => void refetch()}
+            retrying={isFetching}
+            retryLabel="Retry loading repositories"
           />
-          {repositoryQuery && (
-            <button
-              type="button"
-              aria-label="Clear repository search"
-              title="Clear repository search"
-              onClick={() => setRepositoryQuery("")}
-            >
-              <X size={13} />
-            </button>
+        </section>
+      ) : (
+        <>
+          {error && (
+            <RequestErrorBanner
+              className="dashboard-stale-banner"
+              error={error}
+              subject="Repository status"
+              updatedAt={dataUpdatedAt}
+              onRetry={() => void refetch()}
+              retrying={isFetching}
+              retryLabel="Retry loading repositories"
+            />
           )}
-        </label>
-        <div className="dashboard-filters" aria-label="Repository status filters">
-          {repositoryFilterOptions.map((filter) => {
-            const count = repositories.filter((repository) =>
-              matchesRepositoryFilter(repository, filter.value),
-            ).length;
-            return (
-              <button
-                key={filter.value}
-                type="button"
-                className={attentionFilter === filter.value ? "is-active" : ""}
-                aria-pressed={attentionFilter === filter.value}
-                onClick={() => setAttentionFilter(filter.value)}
-              >
-                {filter.label}
-                <span>{count}</span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="dashboard-result-tools">
-          <WorktreeVisibilityToggle
-            count={worktreeCount}
-            visible={worktreesVisible}
-            onChange={setWorktreesVisible}
-          />
-          <span className="dashboard-result-count" aria-live="polite">
-            {organized.length.toLocaleString()} shown
-          </span>
-        </div>
-      </section>
+          <section className="dashboard-metrics" aria-label="Repository summary">
+            <article className="metric metric--signal">
+              <span className="metric__label">Indexed</span>
+              <strong>{repositories.length}</strong>
+              <small>across {new Set(repositories.map((item) => item.rootName)).size} roots</small>
+            </article>
+            <article>
+              <span className="metric__label">Needs attention</span>
+              <strong>{attentionCount}</strong>
+              <small>conflict or interrupted state</small>
+            </article>
+            <article>
+              <span className="metric__label">Working copies</span>
+              <strong>{dirtyCount}</strong>
+              <small>repositories with local edits</small>
+            </article>
+            <article>
+              <span className="metric__label">Outgoing</span>
+              <strong>{aheadCount}</strong>
+              <small>branches ready to push</small>
+            </article>
+          </section>
 
-      <section className="repository-board" aria-label="Repositories">
-        <div className="repository-board__header">
-          <span>Repository</span>
-          <span>Working copy</span>
-          <span>Branch / upstream</span>
-          <span>Sync</span>
-          <span>Activity</span>
-          <span className="sr-only">Open</span>
-        </div>
-        <div className={cx("repository-board__body", repositoryView === "cards" && "is-card-view")}>
-          {isLoading &&
-            Array.from({ length: 7 }, (_, index) => (
-              <div className="repository-row repository-row--loading" key={index}>
-                <span />
-                <span />
-                <span />
-                <span />
-              </div>
-            ))}
-          {!isLoading && (
-            <RepositoryHierarchy
-              key={`${repositoryQuery}:${attentionFilter}`}
-              entries={visibleRepositories}
-              renderRepository={({ repository, depth, relationship }) => (
+          <section className="dashboard-triage" aria-label="Find and filter repositories">
+            <label className="dashboard-search">
+              <Search size={15} aria-hidden="true" />
+              <span className="sr-only">Search repositories</span>
+              <input
+                value={repositoryQuery}
+                onChange={(event) => setRepositoryQuery(event.target.value)}
+                placeholder="Search name, alias, path, branch, upstream, remote, or group"
+              />
+              {repositoryQuery && (
                 <button
                   type="button"
-                  className={cx(
-                    "repository-row",
-                    relationship && `repository-type--${relationship}`,
-                    repository.worktree?.isLinked && "repository-row--worktree",
-                    depth > 0 && "repository-row--nested-worktree",
-                  )}
-                  style={{ "--repository-depth": depth } as CSSProperties}
-                  key={repository.id}
-                  onClick={() => selectRepository(repository.id)}
+                  aria-label="Clear repository search"
+                  title="Clear repository search"
+                  onClick={() => setRepositoryQuery("")}
                 >
-                  <span className="repository-identity">
-                    <span className={cx("repository-identity__mark", `is-${repository.health}`)}>
-                      {repositoryDisplayName(repository).slice(0, 2).toUpperCase()}
-                    </span>
-                    <span>
-                      <strong title={repositoryDisplayName(repository)}>
-                        {repositoryDisplayName(repository)}
-                      </strong>
-                      <small title={repository.path}>
-                        <RepositoryKind kind={relationship} />
-                        {repository.path}
-                      </small>
-                    </span>
-                  </span>
-                  <span>
-                    <RepositoryStateSummary repository={repository} />
-                  </span>
-                  <span className="repository-branch">
-                    <GitBranch size={13} />
-                    <span>
-                      <strong>
-                        {repository.branch ?? repository.detachedSha ?? "Detached HEAD"}
-                      </strong>
-                      <small>{repository.upstream ?? "No upstream"}</small>
-                    </span>
-                  </span>
-                  <SyncState repository={repository} />
-                  <span className="repository-activity">
-                    <strong>{relativeTime(repository.lastActivity)}</strong>
-                    <small
-                      className={repository.lastOperation?.state === "failed" ? "is-failed" : ""}
-                    >
-                      {repository.lastOperation
-                        ? `${repository.lastOperation.kind} ${repository.lastOperation.state}`
-                        : "No recent operation"}
-                    </small>
-                  </span>
-                  <span className="repository-row__arrow">→</span>
+                  <X size={13} />
                 </button>
               )}
-            />
-          )}
-          {!isLoading && visibleRepositories.length < organized.length && (
-            <div className="repository-window-footer">
-              <span>
-                Showing {visibleRepositories.length.toLocaleString()} of{" "}
-                {organized.length.toLocaleString()} repositories
-              </span>
-              <button
-                type="button"
-                onClick={() => setVisibleLimit((limit) => limit + repositoryWindowSize)}
-              >
-                Show {Math.min(repositoryWindowSize, organized.length - visibleLimit)} more
-              </button>
+            </label>
+            <div className="dashboard-filters" aria-label="Repository status filters">
+              {repositoryFilterOptions.map((filter) => {
+                const count = repositories.filter((repository) =>
+                  matchesRepositoryFilter(repository, filter.value),
+                ).length;
+                return (
+                  <button
+                    key={filter.value}
+                    type="button"
+                    className={attentionFilter === filter.value ? "is-active" : ""}
+                    aria-pressed={attentionFilter === filter.value}
+                    onClick={() => setAttentionFilter(filter.value)}
+                  >
+                    {filter.label}
+                    <span>{count}</span>
+                  </button>
+                );
+              })}
             </div>
-          )}
-          {!isLoading && organized.length === 0 && (
-            <EmptyState
-              icon={SearchX}
-              title="No repositories in this view"
-              detail="Try a different search or attention filter. Repository discovery keeps running in the background."
-            />
-          )}
-        </div>
-      </section>
+            <div className="dashboard-result-tools">
+              <WorktreeVisibilityToggle
+                count={worktreeCount}
+                visible={worktreesVisible}
+                onChange={setWorktreesVisible}
+              />
+              <span className="dashboard-result-count" aria-live="polite">
+                {organized.length.toLocaleString()} shown
+              </span>
+            </div>
+          </section>
+
+          <section className="repository-board" aria-label="Repositories">
+            <div className="repository-board__header">
+              <span>Repository</span>
+              <span>Working copy</span>
+              <span>Branch / upstream</span>
+              <span>Sync</span>
+              <span>Activity</span>
+              <span className="sr-only">Open</span>
+            </div>
+            <div
+              className={cx("repository-board__body", repositoryView === "cards" && "is-card-view")}
+            >
+              {isLoading &&
+                Array.from({ length: 7 }, (_, index) => (
+                  <div className="repository-row repository-row--loading" key={index}>
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                ))}
+              {!isLoading && (
+                <RepositoryHierarchy
+                  key={`${repositoryQuery}:${attentionFilter}`}
+                  entries={visibleRepositories}
+                  renderRepository={({ repository, depth, relationship }) => (
+                    <button
+                      type="button"
+                      className={cx(
+                        "repository-row",
+                        relationship && `repository-type--${relationship}`,
+                        repository.worktree?.isLinked && "repository-row--worktree",
+                        depth > 0 && "repository-row--nested-worktree",
+                      )}
+                      style={{ "--repository-depth": depth } as CSSProperties}
+                      key={repository.id}
+                      onClick={() => selectRepository(repository.id)}
+                    >
+                      <span className="repository-identity">
+                        <span
+                          className={cx("repository-identity__mark", `is-${repository.health}`)}
+                        >
+                          {repositoryDisplayName(repository).slice(0, 2).toUpperCase()}
+                        </span>
+                        <span>
+                          <strong title={repositoryDisplayName(repository)}>
+                            {repositoryDisplayName(repository)}
+                          </strong>
+                          <small title={repository.path}>
+                            <RepositoryKind kind={relationship} />
+                            {repository.path}
+                          </small>
+                        </span>
+                      </span>
+                      <span>
+                        <RepositoryStateSummary repository={repository} />
+                      </span>
+                      <span className="repository-branch">
+                        <GitBranch size={13} />
+                        <span>
+                          <strong>
+                            {repository.branch ?? repository.detachedSha ?? "Detached HEAD"}
+                          </strong>
+                          <small>{repository.upstream ?? "No upstream"}</small>
+                        </span>
+                      </span>
+                      <SyncState repository={repository} />
+                      <span className="repository-activity">
+                        <strong>{relativeTime(repository.lastActivity)}</strong>
+                        <small
+                          className={
+                            repository.lastOperation?.state === "failed" ? "is-failed" : ""
+                          }
+                        >
+                          {repository.lastOperation
+                            ? `${repository.lastOperation.kind} ${repository.lastOperation.state}`
+                            : "No recent operation"}
+                        </small>
+                      </span>
+                      <span className="repository-row__arrow">→</span>
+                    </button>
+                  )}
+                />
+              )}
+              {!isLoading && visibleRepositories.length < organized.length && (
+                <div className="repository-window-footer">
+                  <span>
+                    Showing {visibleRepositories.length.toLocaleString()} of{" "}
+                    {organized.length.toLocaleString()} repositories
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((limit) => limit + repositoryWindowSize)}
+                  >
+                    Show {Math.min(repositoryWindowSize, organized.length - visibleLimit)} more
+                  </button>
+                </div>
+              )}
+              {!isLoading && organized.length === 0 && (
+                <EmptyState
+                  icon={SearchX}
+                  title="No repositories in this view"
+                  detail="Try a different search or attention filter. Repository discovery keeps running in the background."
+                />
+              )}
+            </div>
+          </section>
+        </>
+      )}
       <DiscoveryDialog open={discoveryOpen} onClose={() => setDiscoveryOpen(false)} />
     </main>
   );

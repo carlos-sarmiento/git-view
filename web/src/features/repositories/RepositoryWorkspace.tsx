@@ -4,8 +4,10 @@ import {
   useOperations,
   useOperationState,
   useRepository,
+  useRepositoryStatus,
   useRunOperation,
 } from "../../api/queries";
+import { describeRequestFailure } from "../../api/client";
 import { useUIStore } from "../../app/store";
 import { ActionError, ButtonSpinner, DialogFrame, Pill, cx } from "../../design-system/primitives";
 import { ChangesWorkspace } from "../changes/ChangesWorkspace";
@@ -24,7 +26,10 @@ const modes = [
 ];
 
 export function RepositoryWorkspace({ repositoryId }: { repositoryId: string }) {
-  const { data: repository } = useRepository(repositoryId);
+  const { data: repository, error: repositoryError } = useRepository(repositoryId);
+  // The live-state indicator must not claim to be watching while requests fail.
+  const { error: statusError } = useRepositoryStatus(repositoryId);
+  const refreshError = repositoryError ?? statusError;
   const { data: operationState } = useOperationState(repositoryId);
   const operation = useRunOperation(repositoryId);
   const { data: operations = [] } = useOperations();
@@ -96,9 +101,14 @@ export function RepositoryWorkspace({ repositoryId }: { repositoryId: string }) 
           </button>
         ))}
         <span className="workspace-tabs__spacer" />
-        <span className="workspace-refresh-state">
+        <span
+          className={cx("workspace-refresh-state", refreshError && "is-error")}
+          title={refreshError ? describeRequestFailure(refreshError).detail : undefined}
+        >
           <span className="live-dot" />
-          Watching working tree and Git metadata
+          {refreshError
+            ? `Live updates interrupted · ${describeRequestFailure(refreshError).title}`
+            : "Watching working tree and Git metadata"}
         </span>
       </nav>
       <div className="workspace-content">

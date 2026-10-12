@@ -1,7 +1,7 @@
 import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { mockDiff } from "../../api/mock";
 import type { FileDiff } from "../../api/types";
 import { renderWithClient } from "../../test/render";
@@ -9,6 +9,20 @@ import { HistoryWorkspace } from "./HistoryWorkspace";
 
 describe("HistoryWorkspace", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("shows a retryable error instead of an empty history when commits fail to load", async () => {
+    vi.spyOn(api, "commits").mockRejectedValue(new ApiError("Service Unavailable", 503));
+    renderWithClient(<HistoryWorkspace repositoryId="gitviewer" />);
+
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("Server error (HTTP 503)");
+    expect(failure).toHaveTextContent("Commit history could not be loaded.");
+    expect(screen.getByText("Branch history unavailable")).toBeInTheDocument();
+    expect(screen.queryByText(/Loaded branch history/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Retry loading commit history" }),
+    ).toBeInTheDocument();
+  });
 
   it("loads commit details, changed paths, and a real file diff from API hooks", async () => {
     renderWithClient(<HistoryWorkspace repositoryId="gitviewer" />);
