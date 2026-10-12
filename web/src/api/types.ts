@@ -254,7 +254,7 @@ export interface RepositoryMetadataPatch {
 
 export interface ScanSummary {
   id: string;
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "failed" | "cancelled";
   visited: number;
   found: number;
   excluded: number;

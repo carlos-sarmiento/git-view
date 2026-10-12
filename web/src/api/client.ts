@@ -430,7 +430,7 @@ export type OperationPayload = RawOperation | RawLiveOperation | GitOperation;
 interface RawScan {
   id: string;
   state?: "queued" | "running" | "succeeded" | "failed" | "cancelled";
-  status?: "running" | "completed" | "failed";
+  status?: "running" | "completed" | "failed" | "cancelled";
   createdAt?: string;
   startedAt?: string;
   visited?: number;
@@ -816,8 +816,8 @@ function normalizeScan(raw: RawScan | ScanSummary): ScanSummary {
     status:
       state === "succeeded" || state === "completed"
         ? "completed"
-        : state === "failed"
-          ? "failed"
+        : state === "failed" || state === "cancelled"
+          ? state
           : "running",
     visited: candidate.counters?.directoriesVisited ?? candidate.visited ?? 0,
     found:

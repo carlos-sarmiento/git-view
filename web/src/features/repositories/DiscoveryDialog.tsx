@@ -198,7 +198,9 @@ export function DiscoveryDialog({ open, onClose }: { open: boolean; onClose: () 
                     ? "danger"
                     : latestScan.status === "running"
                       ? "info"
-                      : "success"
+                      : latestScan.status === "cancelled"
+                        ? "neutral"
+                        : "success"
                 }
               >
                 {latestScan.status}

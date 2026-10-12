@@ -487,6 +487,32 @@ describe("live API client", () => {
     ]);
   });
 
+  it("keeps a cancelled scan terminal instead of reporting it as running", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          items: [
+            {
+              id: "scan-3",
+              state: "cancelled",
+              scope: "all-roots",
+              createdAt: "2026-07-25T00:00:00Z",
+              startedAt: "2026-07-25T00:00:01Z",
+              completedAt: "2026-07-25T00:00:02Z",
+              cancelled: true,
+              roots: [],
+            },
+          ],
+        }),
+      ),
+    );
+
+    const [scan] = await api.scans();
+
+    expect(scan?.status).toBe("cancelled");
+  });
+
   it("loads one scan's skip and error report", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse({
