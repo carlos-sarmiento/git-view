@@ -214,14 +214,19 @@ paths:
     get:
       operationId: listScans
       tags: [Discovery]
-      summary: List recent discovery scans
+      summary: List recent discovery scan summaries
+      description: >-
+        Returns the newest scans first, without skip and error lists. Queued and
+        running scans are always included, so the page can exceed limit. Use
+        getScan for a scan's full report.
       parameters:
-        - $ref: "#/components/parameters/Cursor"
-        - $ref: "#/components/parameters/PageSize"
-        - name: state
+        - name: limit
           in: query
           schema:
-            $ref: "#/components/schemas/ScanState"
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 20
       responses:
         "200":
           description: Scan page
@@ -258,6 +263,9 @@ paths:
       operationId: getScan
       tags: [Discovery]
       summary: Get a discovery scan and its visible skip reasons
+      description: >-
+        Returns the scan's skip and error lists. Only the newest few terminal
+        scans keep them; older scans report reportTrimmed and only their counts.
       parameters:
         - $ref: "#/components/parameters/ScanId"
       responses:
@@ -1358,10 +1366,10 @@ components:
     ScanState:
       type: string
       enum: [queued, running, succeeded, failed, cancelled]
-    Scan:
+    ScanSummary:
       type: object
       additionalProperties: false
-      required: [id, state, scope, createdAt, counters, roots]
+      required: [id, state, scope, createdAt, counters, roots, skipCounts, errorCount]
       properties:
         id:
           $ref: "#/components/schemas/OpaqueId"
@@ -1391,6 +1399,60 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ScanRootResult"
+        skipCounts:
+          type: object
+          description: Skipped paths by skip category.
+          additionalProperties:
+            type: integer
+            minimum: 0
+        errorCount:
+          type: integer
+          minimum: 0
+    Scan:
+      type: object
+      additionalProperties: false
+      required: [id, state, scope, createdAt, counters, roots, skipCounts, errorCount]
+      properties:
+        id:
+          $ref: "#/components/schemas/OpaqueId"
+        state:
+          $ref: "#/components/schemas/ScanState"
+        scope:
+          type: string
+          enum: [all-roots, roots, exact-paths]
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        startedAt:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        completedAt:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        elapsedMs:
+          type: integer
+          minimum: 0
+        cancelled:
+          type: boolean
+        counters:
+          $ref: "#/components/schemas/ScanCounters"
+        roots:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScanRootResult"
+        skipCounts:
+          type: object
+          description: Skipped paths by skip category.
+          additionalProperties:
+            type: integer
+            minimum: 0
+        errorCount:
+          type: integer
+          minimum: 0
+        reportTrimmed:
+          type: boolean
+          description: The skip and error lists were dropped from this older scan.
         skips:
           type: array
           items:
@@ -1494,9 +1556,7 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/Scan"
-        nextCursor:
-          type: string
+            $ref: "#/components/schemas/ScanSummary"
     RegisterRepositoryRequest:
       type: object
       additionalProperties: false

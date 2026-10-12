@@ -140,6 +140,98 @@ func TestListScansNewestFirst(t *testing.T) {
 	}
 }
 
+func TestListScansReturnsSummariesWithoutReportLists(t *testing.T) {
+	server := &Server{scans: map[string]*scanRecord{
+		"scan": {
+			ID: "scan", State: "succeeded", CreatedAt: time.Date(2026, 7, 25, 10, 0, 0, 0, time.UTC),
+			Roots: []scanRootResult{{RootID: "root", State: "completed"}},
+			Skips: []scanSkip{
+				{RootID: "root", RelativePath: "node_modules", Category: "excluded"},
+				{RootID: "root", RelativePath: "vendor", Category: "excluded"},
+				{RootID: "root", RelativePath: "link", Category: "symlink"},
+			},
+			Errors: []scanAPIError{{RootID: "root", Message: "permission denied"}},
+		},
+	}}
+	response := httptest.NewRecorder()
+	server.listScans(response, httptest.NewRequest(http.MethodGet, "/api/v1/scans", nil))
+	var payload struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Items) != 1 {
+		t.Fatalf("scans = %s", response.Body.String())
+	}
+	item := payload.Items[0]
+	if _, ok := item["skips"]; ok {
+		t.Fatalf("summary includes skips: %s", response.Body.String())
+	}
+	if _, ok := item["errors"]; ok {
+		t.Fatalf("summary includes errors: %s", response.Body.String())
+	}
+	if string(item["skipCounts"]) != `{"excluded":2,"symlink":1}` || string(item["errorCount"]) != "1" || string(item["roots"]) != `[{"rootId":"root","state":"completed"}]` {
+		t.Fatalf("summary = %s", response.Body.String())
+	}
+}
+
+func TestListScansLimitKeepsActiveScansVisible(t *testing.T) {
+	base := time.Date(2026, 7, 25, 10, 0, 0, 0, time.UTC)
+	server := &Server{scans: map[string]*scanRecord{
+		"running": {ID: "running", State: "running", CreatedAt: base},
+		"older":   {ID: "older", State: "succeeded", CreatedAt: base.Add(-time.Minute)},
+		"newer":   {ID: "newer", State: "succeeded", CreatedAt: base.Add(time.Minute)},
+	}}
+	response := httptest.NewRecorder()
+	server.listScans(response, httptest.NewRequest(http.MethodGet, "/api/v1/scans?limit=1", nil))
+	var payload struct {
+		Items []scanRecord `json:"items"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Items) != 2 || payload.Items[0].ID != "newer" || payload.Items[1].ID != "running" {
+		t.Fatalf("scans = %+v", payload.Items)
+	}
+}
+
+func TestListScansRejectsInvalidLimit(t *testing.T) {
+	server := &Server{scans: make(map[string]*scanRecord)}
+	for _, limit := range []string{"0", "-1", "501", "ten", "1.5"} {
+		response := httptest.NewRecorder()
+		server.listScans(response, httptest.NewRequest(http.MethodGet, "/api/v1/scans?limit="+limit, nil))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("limit=%s status = %d", limit, response.Code)
+		}
+	}
+	response := httptest.NewRecorder()
+	server.listScans(response, httptest.NewRequest(http.MethodGet, "/api/v1/scans?limit=500", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("limit=500 status = %d", response.Code)
+	}
+}
+
+func TestListScansDefaultsToBoundedPage(t *testing.T) {
+	server := &Server{scans: make(map[string]*scanRecord)}
+	base := time.Date(2026, 7, 25, 10, 0, 0, 0, time.UTC)
+	for index := range defaultScanListLimit + 5 {
+		id := fmt.Sprintf("scan-%03d", index)
+		server.scans[id] = &scanRecord{ID: id, State: "succeeded", CreatedAt: base.Add(time.Duration(index) * time.Minute)}
+	}
+	response := httptest.NewRecorder()
+	server.listScans(response, httptest.NewRequest(http.MethodGet, "/api/v1/scans", nil))
+	var payload struct {
+		Items []scanRecord `json:"items"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Items) != defaultScanListLimit || payload.Items[0].ID != fmt.Sprintf("scan-%03d", defaultScanListLimit+4) {
+		t.Fatalf("scan count = %d first = %+v", len(payload.Items), payload.Items[0])
+	}
+}
+
 func TestRootScanFailureDoesNotReconcileWhileSuccessfulRootDoes(t *testing.T) {
 	ctx := context.Background()
 	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "gitviewer.db"))
@@ -412,6 +504,81 @@ func TestPruneScanHistoryRetainsNewestTerminalAndAllActive(t *testing.T) {
 	}
 	if server.scans["terminal-000"] != nil || server.scans["terminal-001"] != nil {
 		t.Fatalf("oldest terminal scans were retained")
+	}
+}
+
+func TestPruneScanHistoryTrimsOlderReportsInMemoryAndStore(t *testing.T) {
+	ctx := context.Background()
+	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "gitviewer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	server := &Server{Store: database, scans: make(map[string]*scanRecord)}
+	base := time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC)
+	report := func(record *scanRecord) {
+		record.Skips = []scanSkip{{RootID: "root", RelativePath: "node_modules", Category: "excluded"}, {RootID: "root", RelativePath: ".git", Category: "git-directory"}}
+		record.Errors = []scanAPIError{{RootID: "root", Message: "permission denied"}}
+		record.Report = &discovery.Report{}
+	}
+	for index := range fullScanReportRetention + 2 {
+		completed := base.Add(time.Duration(index) * time.Minute)
+		id := fmt.Sprintf("terminal-%d", index)
+		record := &scanRecord{ID: id, State: "succeeded", CreatedAt: completed, CompletedAt: &completed}
+		report(record)
+		server.scans[id] = record
+		copy := cloneScanRecord(record, completed)
+		server.persistScan(&copy)
+	}
+	running := &scanRecord{ID: "running", State: "running", CreatedAt: base.Add(-time.Hour)}
+	report(running)
+	server.scans[running.ID] = running
+
+	server.pruneScanHistory(ctx)
+
+	for index := range fullScanReportRetention + 2 {
+		record := server.scans[fmt.Sprintf("terminal-%d", index)]
+		trimmed := index < 2
+		if record.Trimmed != trimmed || (len(record.Skips) == 0) != trimmed || (record.Report == nil) != trimmed {
+			t.Fatalf("%s trimmed=%v skips=%d report=%v", record.ID, record.Trimmed, len(record.Skips), record.Report != nil)
+		}
+		counts, errorCount := scanReportCounts(record)
+		if counts["excluded"] != 1 || counts["git-directory"] != 1 || errorCount != 1 {
+			t.Fatalf("%s counts = %v errors = %d", record.ID, counts, errorCount)
+		}
+	}
+	if running.Trimmed || len(running.Skips) != 2 {
+		t.Fatalf("active scan report was trimmed: %+v", running)
+	}
+
+	persisted, err := database.ListScans(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range persisted {
+		var stored scanRecord
+		if err := json.Unmarshal(item.Report, &stored); err != nil {
+			t.Fatal(err)
+		}
+		trimmed := item.ID == "terminal-0" || item.ID == "terminal-1"
+		if stored.Trimmed != trimmed || (len(stored.Skips) == 0) != trimmed {
+			t.Fatalf("persisted %s trimmed=%v skips=%d", item.ID, stored.Trimmed, len(stored.Skips))
+		}
+		if stored.SkipCounts["excluded"] != 1 || stored.ErrorCount != 1 {
+			t.Fatalf("persisted %s counts = %v errors = %d", item.ID, stored.SkipCounts, stored.ErrorCount)
+		}
+	}
+
+	// A trimmed report restored from the store keeps its counts.
+	restored := &Server{Store: database, scans: make(map[string]*scanRecord)}
+	restored.restoreScans(ctx)
+	record := restored.scans["terminal-0"]
+	if record == nil || !record.Trimmed {
+		t.Fatalf("restored scan = %+v", record)
+	}
+	detail := cloneScanRecord(record, time.Now().UTC())
+	if detail.SkipCounts["excluded"] != 1 || detail.SkipCounts["git-directory"] != 1 || detail.ErrorCount != 1 || len(detail.Skips) != 0 {
+		t.Fatalf("restored detail = %+v", detail)
 	}
 }
 

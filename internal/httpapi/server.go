@@ -63,6 +63,10 @@ type Server struct {
 const (
 	repositoryStatusCacheTTL = time.Minute
 	terminalScanRetention    = 500
+	// Older terminal scans keep only their skip and error counts, so history
+	// does not grow with the size of the scanned trees.
+	fullScanReportRetention = 3
+	defaultScanListLimit    = 20
 )
 
 type repositoryStatusCacheEntry struct {
@@ -88,6 +92,9 @@ type scanRecord struct {
 	Cancelled   bool              `json:"cancelled"`
 	Counters    scanCounters      `json:"counters"`
 	Roots       []scanRootResult  `json:"roots"`
+	SkipCounts  map[string]int    `json:"skipCounts"`
+	ErrorCount  int               `json:"errorCount"`
+	Trimmed     bool              `json:"reportTrimmed,omitempty"`
 	Skips       []scanSkip        `json:"skips,omitempty"`
 	Errors      []scanAPIError    `json:"errors,omitempty"`
 	Report      *discovery.Report `json:"-"`
@@ -326,6 +333,7 @@ func (s *Server) latestScanDiagnostics(now time.Time) any {
 	if latest == nil {
 		return nil
 	}
+	_, errorCount := scanReportCounts(latest)
 	end := now
 	if latest.CompletedAt != nil {
 		end = *latest.CompletedAt
@@ -338,7 +346,7 @@ func (s *Server) latestScanDiagnostics(now time.Time) any {
 		"id": latest.ID, "status": latest.State,
 		"durationMs": end.Sub(started).Milliseconds(),
 		"found":      latest.Counters.RepositoriesAdded + latest.Counters.RepositoriesChanged + latest.Counters.RepositoriesUnchanged,
-		"errors":     len(latest.Errors),
+		"errors":     errorCount,
 	}
 }
 
@@ -353,19 +361,37 @@ func (s *Server) watcherHealthy() bool {
 	return true
 }
 
-func (s *Server) listScans(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) listScans(w http.ResponseWriter, r *http.Request) {
+	limit := defaultScanListLimit
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > terminalScanRetention {
+			writeProblem(w, http.StatusBadRequest, fmt.Errorf("limit must be an integer from 1 to %d", terminalScanRetention))
+			return
+		}
+		limit = value
+	}
+	now := time.Now().UTC()
 	s.scansMu.RLock()
-	items := make([]scanRecord, 0, len(s.scans))
+	scans := make([]*scanRecord, 0, len(s.scans))
 	for _, scan := range s.scans {
-		items = append(items, cloneScanRecord(scan, time.Now().UTC()))
+		scans = append(scans, scan)
+	}
+	sort.Slice(scans, func(i, j int) bool {
+		if scans[i].CreatedAt.Equal(scans[j].CreatedAt) {
+			return scans[i].ID > scans[j].ID
+		}
+		return scans[i].CreatedAt.After(scans[j].CreatedAt)
+	})
+	items := make([]scanRecord, 0, min(limit, len(scans)))
+	for index, scan := range scans {
+		// Active scans stay listed beyond the limit so clients always see that a
+		// scan is in progress.
+		if index < limit || store.ScanIsActive(scan.State) {
+			items = append(items, summarizeScan(scan, now))
+		}
 	}
 	s.scansMu.RUnlock()
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
-			return items[i].ID > items[j].ID
-		}
-		return items[i].CreatedAt.After(items[j].CreatedAt)
-	})
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -429,7 +455,7 @@ func (s *Server) startScan(ctx context.Context, scope string, roots []config.Roo
 	queued := cloneScanRecord(record, now)
 	s.scansMu.Unlock()
 	s.persistScan(&queued)
-	s.Events.Publish("scan", "", queued)
+	s.Events.Publish("scan", "", summarizeScan(&queued, now))
 	mergedExclusions, exclusionErr := s.mergedExclusions(ctx, exclusions)
 	go func() {
 		if exclusionErr != nil {
@@ -766,12 +792,13 @@ func (s *Server) relativeScanPath(rootID, path string) string {
 }
 
 func (s *Server) updateScan(record *scanRecord, update func(*scanRecord)) {
+	now := time.Now().UTC()
 	s.scansMu.Lock()
 	update(record)
-	copy := cloneScanRecord(record, time.Now().UTC())
+	copy := cloneScanRecord(record, now)
 	s.scansMu.Unlock()
 	s.persistScan(&copy)
-	s.Events.Publish("scan", "", copy)
+	s.Events.Publish("scan", "", summarizeScan(&copy, now))
 }
 
 func (s *Server) finishFailedScan(record *scanRecord, scanErr error) {
@@ -850,13 +877,8 @@ func (s *Server) restoreScans(ctx context.Context) {
 }
 
 func (s *Server) pruneScanHistory(ctx context.Context) {
-	if s.Store != nil {
-		if _, err := s.Store.PruneScans(ctx, terminalScanRetention); err != nil {
-			slog.Error("prune scan history", "error", err)
-		}
-	}
+	now := time.Now().UTC()
 	s.scansMu.Lock()
-	defer s.scansMu.Unlock()
 	terminal := make([]*scanRecord, 0, len(s.scans))
 	for _, record := range s.scans {
 		if !store.ScanIsActive(record.State) {
@@ -874,11 +896,51 @@ func (s *Server) pruneScanHistory(ctx context.Context) {
 		}
 		return left.After(right)
 	})
-	if len(terminal) > terminalScanRetention {
-		for _, record := range terminal[terminalScanRetention:] {
+	var trimmed []scanRecord
+	for index, record := range terminal {
+		switch {
+		case index >= terminalScanRetention:
 			delete(s.scans, record.ID)
+		case index >= fullScanReportRetention && !record.Trimmed:
+			trimScanReport(record)
+			trimmed = append(trimmed, cloneScanRecord(record, now))
 		}
 	}
+	s.scansMu.Unlock()
+	// Persisting trimmed records rewrites their stored reports, including rows
+	// restored from before trimming existed, ahead of the store's own prune.
+	for index := range trimmed {
+		s.persistScan(&trimmed[index])
+	}
+	if s.Store != nil {
+		if _, err := s.Store.PruneScans(ctx, terminalScanRetention); err != nil {
+			slog.Error("prune scan history", "error", err)
+		}
+	}
+}
+
+// trimScanReport drops a record's skip and error lists, keeping their counts.
+// SkipCounts and ErrorCount are authoritative only for a trimmed record.
+func trimScanReport(record *scanRecord) {
+	record.SkipCounts, record.ErrorCount = scanReportCounts(record)
+	record.Skips, record.Errors, record.Report = nil, nil, nil
+	record.Trimmed = true
+}
+
+// scanReportCounts returns the skip counts by category and the error count,
+// derived from the lists unless the record's report has been trimmed.
+func scanReportCounts(record *scanRecord) (map[string]int, int) {
+	counts := make(map[string]int)
+	if record.Trimmed {
+		for category, count := range record.SkipCounts {
+			counts[category] = count
+		}
+		return counts, record.ErrorCount
+	}
+	for _, skipped := range record.Skips {
+		counts[skipped.Category]++
+	}
+	return counts, len(record.Errors)
 }
 
 func terminalScanOrderTime(record *scanRecord) time.Time {
@@ -898,29 +960,41 @@ func scanStartedAt(record *scanRecord) time.Time {
 	return record.CreatedAt
 }
 
+// summarizeScan copies a scan with its skip and error lists reduced to counts,
+// the shape used by the scan list and scan events.
+func summarizeScan(record *scanRecord, now time.Time) scanRecord {
+	summary := *record
+	summary.SkipCounts, summary.ErrorCount = scanReportCounts(record)
+	summary.Trimmed = false
+	summary.Skips, summary.Errors, summary.Report, summary.Generations = nil, nil, nil, nil
+	summary.Roots = append([]scanRootResult(nil), record.Roots...)
+	if summary.StartedAt != nil {
+		started := *summary.StartedAt
+		summary.StartedAt = &started
+		end := now
+		if summary.CompletedAt != nil {
+			end = *summary.CompletedAt
+		}
+		summary.ElapsedMS = end.Sub(started).Milliseconds()
+	}
+	if summary.CompletedAt != nil {
+		completed := *summary.CompletedAt
+		summary.CompletedAt = &completed
+	}
+	return summary
+}
+
 func cloneScanRecord(record *scanRecord, now time.Time) scanRecord {
-	copy := *record
-	copy.Roots = append([]scanRootResult(nil), record.Roots...)
+	copy := summarizeScan(record, now)
+	copy.Trimmed = record.Trimmed
 	copy.Skips = append([]scanSkip(nil), record.Skips...)
 	copy.Errors = append([]scanAPIError(nil), record.Errors...)
+	copy.Report = record.Report
 	if record.Generations != nil {
 		copy.Generations = make(map[string]uint64, len(record.Generations))
 		for rootID, generation := range record.Generations {
 			copy.Generations[rootID] = generation
 		}
-	}
-	if copy.StartedAt != nil {
-		started := *copy.StartedAt
-		copy.StartedAt = &started
-		end := now
-		if copy.CompletedAt != nil {
-			end = *copy.CompletedAt
-		}
-		copy.ElapsedMS = end.Sub(started).Milliseconds()
-	}
-	if copy.CompletedAt != nil {
-		completed := *copy.CompletedAt
-		copy.CompletedAt = &completed
 	}
 	return copy
 }
