@@ -112,9 +112,14 @@ async function openDashboard(page: Page): Promise<void> {
   await page.goto("/");
   const dashboardHeading = page.getByRole("heading", { name: "What needs attention?" });
   const backToDashboard = page.getByRole("button", { name: "Back to repository dashboard" });
-  await expect
-    .poll(async () => (await dashboardHeading.isVisible()) || (await backToDashboard.isVisible()))
-    .toBe(true);
+  // A persisted repository selection renders the dashboard until the repository
+  // list loads, then switches to that repository. Only trust the dashboard
+  // heading once the list has loaded, or the view can change under the test.
+  // One locator keeps the heading and loading checks in the same DOM query.
+  const loadedDashboardHeading = page
+    .locator("main.dashboard:not(:has(.repository-row--loading))")
+    .getByRole("heading", { name: "What needs attention?" });
+  await expect(loadedDashboardHeading.or(backToDashboard)).toBeVisible();
   if (await backToDashboard.isVisible()) await backToDashboard.click();
   await expect(dashboardHeading).toBeVisible();
 }
