@@ -1,0 +1,12 @@
+# Reviewed synthetic test fixtures only. Each file below holds made-up
+# credential URLs on example.test that exercise redaction; none is a real
+# secret. List new exceptions by exact path after checking them by hand.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Reviewed synthetic redaction fixtures"
+paths = [
+  '''^internal/gitexec/runner_test\.go$''',
+  '''^internal/security/http_test\.go$''',
+]

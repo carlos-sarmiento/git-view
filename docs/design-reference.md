@@ -25,10 +25,8 @@ third-party screenshots:
 - [GitKraken Desktop product page](https://www.gitkraken.com/git-client), updated
   July 2026, for the current product composition and visual-quality bar.
 
-The managed browser service was unavailable in the implementation worker. The
-official live pages and full-resolution screenshots were fetched directly and
-inspected locally, preserving the substance of the required current-product
-research.
+The official live pages and full-resolution screenshots were fetched directly
+and inspected locally.
 
 GitKraken is the quality and interaction reference only. GitViewer does not use
 its marks, artwork, exact palette, proprietary icons, or feature breadth.

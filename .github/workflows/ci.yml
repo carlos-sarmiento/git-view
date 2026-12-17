@@ -1,0 +1,285 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  openapi:
+    name: OpenAPI contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check version synchronization
+        run: scripts/check-version.sh
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Validate OpenAPI
+        run: |
+          # `default` is the shared RFC 9457 error response; the SSE Event schema
+          # is referenced through x-event-data-schema for decoded event payloads.
+          bunx @redocly/cli@1.34.3 lint api/openapi.yaml \
+            --skip-rule operation-4xx-response \
+            --skip-rule no-unused-components
+
+      - name: Verify the P0 endpoint allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          required_paths=(
+            /api/v1/health
+            /api/v1/config/public
+            /api/v1/diagnostics
+            /api/v1/exclusions
+            '/api/v1/exclusions/{exclusionId}'
+            /api/v1/scans
+            '/api/v1/scans/{scanId}'
+            /api/v1/events
+            /api/v1/repositories
+            '/api/v1/repositories/{repoId}'
+            '/api/v1/repositories/{repoId}/metadata'
+            /api/v1/repositories/register
+            '/api/v1/repositories/{repoId}/status'
+            '/api/v1/repositories/{repoId}/tree'
+            '/api/v1/repositories/{repoId}/files/content'
+            '/api/v1/repositories/{repoId}/diff'
+            '/api/v1/repositories/{repoId}/stage'
+            '/api/v1/repositories/{repoId}/unstage'
+            '/api/v1/repositories/{repoId}/discard'
+            '/api/v1/repositories/{repoId}/discard/preview'
+            '/api/v1/repositories/{repoId}/commits'
+            '/api/v1/repositories/{repoId}/commits/{sha}'
+            '/api/v1/repositories/{repoId}/commits/{sha}/diff'
+            '/api/v1/repositories/{repoId}/fetch'
+            '/api/v1/repositories/{repoId}/pull'
+            '/api/v1/repositories/{repoId}/push'
+            '/api/v1/repositories/{repoId}/publish'
+            '/api/v1/repositories/{repoId}/sync'
+            '/api/v1/repositories/{repoId}/branches'
+            '/api/v1/repositories/{repoId}/checkout'
+            '/api/v1/repositories/{repoId}/operation-state'
+            '/api/v1/repositories/{repoId}/operation-state/continue'
+            '/api/v1/repositories/{repoId}/operation-state/abort'
+            /api/v1/operations
+            '/api/v1/operations/{operationId}'
+            '/api/v1/operations/{operationId}/cancel'
+          )
+          for path in "${required_paths[@]}"; do
+            grep -Fq "  ${path}:" api/openapi.yaml || {
+              echo "Missing P0 path: ${path}" >&2
+              exit 1
+            }
+          done
+          required_operations=(
+            getHealth getPublicConfig getDiagnostics listExclusions createExclusion deleteExclusion
+            streamEvents listScans createScan getScan
+            listRepositories registerRepository getRepository updateRepositoryMetadata
+            getRepositoryStatus getRepositoryTree getFileContent getWorkingCopyDiff
+            stageChanges unstageChanges previewDiscardChanges discardChanges listCommits createCommit
+            getCommit getCommitDiff fetchRepository pullRepository pushRepository
+            publishRepositoryBranch syncRepository listBranches createBranch
+            checkoutBranch getInterruptedOperationState continueInterruptedOperation
+            abortInterruptedOperation listOperations getOperation cancelOperation
+          )
+          for operation in "${required_operations[@]}"; do
+            grep -Fq "operationId: ${operation}" api/openapi.yaml || {
+              echo "Missing P0 operation: ${operation}" >&2
+              exit 1
+            }
+          done
+
+      - name: Reject raw command and working-directory fields
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -En '^ +((rawGitArgs)|(gitArgs)|(cwd)|(workingDirectory)|(shellCommand)):' api/openapi.yaml; then
+            echo "OpenAPI exposes a forbidden raw Git/shell execution field" >&2
+            exit 1
+          fi
+
+  backend:
+    name: Go quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t go_files < <(git ls-files '*.go')
+          unformatted="$(gofmt -l "${go_files[@]}")"
+          if [[ -n "${unformatted}" ]]; then
+            echo "${unformatted}" >&2
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Static analysis
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.7.0 -checks='all,-ST*' ./...
+
+      - name: Unit and integration tests
+        run: go test -race -count=1 ./...
+
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
+
+  frontend:
+    name: Bun and React quality
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check formatting
+        run: bun run format:check
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Type check
+        run: bun run typecheck
+
+      - name: Component tests
+        run: bun run test
+
+      - name: Production frontend build
+        run: bun run build
+
+  production:
+    name: Embedded production binary
+    runs-on: ubuntu-latest
+    needs: [openapi, backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Build frontend assets
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Build embedded Linux x86_64 service
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -buildvcs=false \
+              -ldflags="-s -w -buildid= -X main.version=${version}" \
+              -o dist/gitviewer ./cmd/gitviewer
+
+      - name: Inspect artifact
+        run: |
+          test -x dist/gitviewer
+          test "$(stat -c %s dist/gitviewer)" -gt 1000000
+          test "$(dist/gitviewer --version)" = "$(tr -d '[:space:]' < VERSION)"
+          dist/gitviewer --help
+          file dist/gitviewer | tee /tmp/gitviewer-file.txt
+          grep -Fq "ELF 64-bit LSB executable, x86-64" /tmp/gitviewer-file.txt
+          grep -Fq "statically linked" /tmp/gitviewer-file.txt
+          # Fail if the frontend was not embedded (web/dist/.keep alone would
+          # still build a >1MB binary, so the size check above cannot catch it).
+          grep -aFq '<div id="root"></div>' dist/gitviewer
+
+      - name: Validate user unit policy
+        run: scripts/validate-systemd-unit.sh dist/gitviewer
+
+      - name: Assemble and inspect package
+        run: |
+          scripts/package-release.sh dist/gitviewer dist
+          scripts/verify-release-package.sh dist/gitviewer-linux.tar.gz dist/SHA256SUMS
+
+  end-to-end:
+    name: Playwright end to end
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run real-repository browser tests
+        # Playwright's bounded per-test retries (see playwright.config.ts) mark
+        # a retried test as flaky instead of re-running the whole suite.
+        run: bun run test:e2e
+
+  container:
+    name: Container build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check version synchronization
+        run: scripts/check-version.sh
+
+      - name: Build and smoke-test the image
+        run: make container-smoke
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Installed with Go rather than run as a container, so the scan reads the
+      # checkout directly instead of through a bind mount the runner's Docker
+      # daemon may not see.
+      - name: Install gitleaks
+        run: go install github.com/zricethezav/gitleaks/v8@v8.30.1
+
+      - name: gitleaks over the full history
+        run: |
+          "$(go env GOPATH)/bin/gitleaks" git . --config .gitleaks.toml --log-opts=--all --no-banner --redact -v

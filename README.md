@@ -35,43 +35,45 @@ is in [docs/design-reference.md](docs/design-reference.md).
 
 ## Requirements
 
+- Linux x86_64 (the release build and the container target it; other Unix
+  systems may work from source but are not tested).
 - Git 2.39 or newer.
 - A writable state directory and one or more readable/writable repository
   roots.
-- An authenticated reverse proxy for production access.
+- For access from another machine, a reverse proxy that authenticates every
+  request (see [Reverse proxy](#reverse-proxy)).
 
-Go 1.26.9 and Bun 1.2 or newer are required only for development and source
-builds. The Homebrew formula installs a prebuilt executable and does not install
-either toolchain.
+Building from source needs Go (the version in `go.mod`, currently 1.26) and
+Bun (the version in `.bun-version`). Container builds need only Docker.
 
 GitViewer deliberately inherits the runtime user's `HOME`, Git configuration,
 SSH agent, credential helpers, signing configuration, hooks, filters, and LFS
 behavior. It never stores provider credentials.
 
-## Homebrew installation
+## Quick start
 
-The Homebrew formula supports Linux x86_64 and installs the fully built public
-release executable with the React frontend embedded.
-
-Add the project tap, then install GitViewer:
+Build the binary with the frontend embedded:
 
 ```bash
-brew tap example/tap https://git.example.invalid/example/homebrew-tap.git
-brew install gitviewer
+git clone https://github.com/carlos-sarmiento/git-view.git
+cd git-view
+(cd web && bun install --frozen-lockfile)
+make build
 ```
 
-Go and Bun are release-build dependencies only; Homebrew installs only the
-GitViewer binary.
-
-Create the default configuration and install, enable, and start the user
-systemd service:
+Install it, create the default configuration, and start it as a user systemd
+service:
 
 ```bash
-gitviewer setup
+install -Dm755 dist/gitviewer "$HOME/.local/bin/gitviewer"
+"$HOME/.local/bin/gitviewer" setup
 ```
 
-The command preserves an existing `~/.config/gitviewer/conf.yaml`. When the file
-does not exist, it creates a working local-only configuration with
+Open <http://127.0.0.1:8080>. The default configuration watches `~/projects`
+and listens on loopback only.
+
+`gitviewer setup` preserves an existing `~/.config/gitviewer/conf.yaml`. When
+the file does not exist, it creates a working local-only configuration with
 `~/projects` as the repository root and creates the required state directory.
 It also installs `~/.config/systemd/user/gitviewer.service` and runs:
 
@@ -81,24 +83,27 @@ systemctl --user enable --now gitviewer.service
 ```
 
 Use `systemctl --user restart gitviewer` after configuration changes and
-`systemctl --user stop gitviewer` to stop it. Homebrew is used only to install
-and upgrade the binary; GitViewer does not define or use a Homebrew service.
+`systemctl --user stop gitviewer` to stop it. Without systemd, run the binary
+directly:
+
+```bash
+gitviewer --config "$HOME/.config/gitviewer/conf.yaml"
+```
 
 ## Container image
 
-Pull the Linux x86_64 testing image from the container registry, or build it
-locally:
+No prebuilt image is published. Build and smoke-test one locally:
 
 ```bash
-docker pull registry.example.invalid/gitviewer:latest
 make container-build
 make container-smoke
 ```
 
 The image contains Git, Git LFS, SSH client support, and the embedded frontend.
-It runs as UID/GID `10001` and requires a configuration mount. Copy the Docker
-example and make each mounted repository readable, writable, and searchable by
-that identity:
+It runs as UID/GID `10001` by default and works under any other UID/GID passed
+with `--user`. It requires a configuration mount. Copy the Docker example and
+make each mounted repository readable, writable, and searchable by the
+container's identity:
 
 ```bash
 cp config.docker.example.yaml config.docker.yaml
@@ -106,7 +111,7 @@ docker run --rm --network host \
   --mount type=bind,src="$PWD/config.docker.yaml",dst=/config/conf.yaml,readonly \
   --mount type=bind,src="$HOME/projects",dst=/repos \
   --mount type=volume,src=gitviewer-data,dst=/data \
-  registry.example.invalid/gitviewer:latest
+  gitviewer:dev
 ```
 
 The example configuration binds to loopback, so the testing command uses Linux
@@ -217,3 +222,9 @@ Configured repositories are trusted code. Git hooks, filters, signing helpers,
 credential helpers, and repository-local tooling may execute as the service
 user during Git operations. Browser clients cannot provide a working directory,
 shell command, raw Git flag list, or path outside a configured repository.
+
+## License
+
+GitViewer is licensed under the GNU Affero General Public License v3.0; see
+[LICENSE](LICENSE). Report security problems as described in
+[SECURITY.md](SECURITY.md).

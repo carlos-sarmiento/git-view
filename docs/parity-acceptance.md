@@ -1,7 +1,6 @@
 # GitViewer P0 parity acceptance
 
-This document converts the implementation plan and VS Code parity matrix into
-release gates. GitKraken is the visual and interaction quality reference; VS
+This document turns the VS Code Source Control feature set into release gates. GitKraken is the visual and interaction quality reference; VS
 Code Source Control defines functional scope. A gate is complete only when its
 automated evidence passes and its manual boundary has been reviewed against a
 production build.
