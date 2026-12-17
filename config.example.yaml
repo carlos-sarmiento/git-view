@@ -17,6 +17,11 @@ maximum_diff_lines: 50000
 maximum_file_view_bytes: 2097152
 operation_log_retention: "720h"
 
+# GitViewer has no login of its own. It refuses to listen on anything but
+# loopback unless this is true, which states that every request reaching the
+# listener has already been authenticated by a reverse proxy.
+behind_authenticating_proxy: false
+
 trusted_proxy:
   hosts:
     - "gitviewer.example.internal"

@@ -187,7 +187,54 @@ func TestLoadRejectsDuplicateRepositoryRootID(t *testing.T) {
 	}
 }
 
-func TestLoadAcceptsNonLoopbackListener(t *testing.T) {
+func TestLoadRejectsNonLoopbackListenerWithoutAuthenticatingProxy(t *testing.T) {
+	for _, listener := range []string{"0.0.0.0:7410", "\"[::]:7410\"", "\":7410\"", "192.0.2.10:7410", "gitviewer.internal:7410"} {
+		t.Run(listener, func(t *testing.T) {
+			home := t.TempDir()
+			state := filepath.Join(home, "state")
+			root := filepath.Join(home, "repos")
+			_ = os.MkdirAll(state, 0o700)
+			_ = os.MkdirAll(root, 0o700)
+			t.Setenv("HOME", home)
+			path := filepath.Join(home, "config.yaml")
+			contents := strings.Replace(validYAML(state, root), "127.0.0.1:7410", listener, 1)
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(path)
+			if err == nil || !strings.Contains(err.Error(), "behind_authenticating_proxy: true") {
+				t.Fatalf("Load() error = %v, want loopback-only rejection", err)
+			}
+		})
+	}
+}
+
+func TestLoadAcceptsLoopbackListeners(t *testing.T) {
+	for _, listener := range []string{"127.0.0.1:7410", "127.10.0.1:7410", "\"[::1]:7410\"", "localhost:7410", "LOCALHOST:7410"} {
+		t.Run(listener, func(t *testing.T) {
+			home := t.TempDir()
+			state := filepath.Join(home, "state")
+			root := filepath.Join(home, "repos")
+			_ = os.MkdirAll(state, 0o700)
+			_ = os.MkdirAll(root, 0o700)
+			t.Setenv("HOME", home)
+			path := filepath.Join(home, "config.yaml")
+			contents := strings.Replace(validYAML(state, root), "127.0.0.1:7410", listener, 1)
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load() rejected loopback listener %s: %v", listener, err)
+			}
+			if cfg.BehindAuthenticatingProxy {
+				t.Fatal("BehindAuthenticatingProxy = true, want false by default")
+			}
+		})
+	}
+}
+
+func TestLoadAcceptsNonLoopbackListenerBehindAuthenticatingProxy(t *testing.T) {
 	for _, test := range []struct {
 		listener string
 		yaml     string
@@ -205,7 +252,8 @@ func TestLoadAcceptsNonLoopbackListener(t *testing.T) {
 			_ = os.MkdirAll(root, 0o700)
 			t.Setenv("HOME", home)
 			path := filepath.Join(home, "config.yaml")
-			contents := strings.Replace(validYAML(state, root), "127.0.0.1:7410", test.yaml, 1)
+			contents := strings.Replace(validYAML(state, root), "127.0.0.1:7410", test.yaml, 1) +
+				"behind_authenticating_proxy: true\n"
 			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -215,6 +263,9 @@ func TestLoadAcceptsNonLoopbackListener(t *testing.T) {
 			}
 			if cfg.ListenAddress != test.listener {
 				t.Fatalf("ListenAddress = %q, want %q", cfg.ListenAddress, test.listener)
+			}
+			if !cfg.BehindAuthenticatingProxy {
+				t.Fatal("BehindAuthenticatingProxy = false, want true")
 			}
 		})
 	}

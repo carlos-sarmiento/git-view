@@ -53,6 +53,7 @@ type Config struct {
 	MaximumFileViewBytes            int64
 	OperationLogRetention           time.Duration
 	TrustedProxy                    TrustedProxy
+	BehindAuthenticatingProxy       bool
 	GitExecutable                   string
 	HomeDirectory                   string
 }
@@ -71,6 +72,11 @@ type rawConfig struct {
 	MaximumFileViewBytes            int64        `yaml:"maximum_file_view_bytes"`
 	OperationLogRetention           string       `yaml:"operation_log_retention"`
 	TrustedProxy                    TrustedProxy `yaml:"trusted_proxy"`
+	// BehindAuthenticatingProxy is the operator's statement that every request
+	// reaching a non-loopback listener has already been authenticated by a
+	// reverse proxy. GitViewer has no accounts or login of its own, so without
+	// it the service refuses to listen anywhere but loopback.
+	BehindAuthenticatingProxy bool `yaml:"behind_authenticating_proxy"`
 }
 
 // Load decodes a single strict YAML document and verifies every runtime
@@ -124,6 +130,11 @@ func validate(raw rawConfig, access func(string, uint32) error) (Config, error) 
 			number, numberErr := strconv.Atoi(port)
 			if numberErr != nil || number < 1 || number > 65535 {
 				problems = append(problems, "listen_address port must be between 1 and 65535")
+			}
+			if !IsLoopbackListener(raw.ListenAddress) && !raw.BehindAuthenticatingProxy {
+				problems = append(problems, "listen_address must be a loopback address (127.0.0.1, ::1 or localhost) "+
+					"because GitViewer has no login of its own; to listen elsewhere, put an authenticating "+
+					"reverse proxy in front of it and set behind_authenticating_proxy: true")
 			}
 		}
 	}
@@ -286,7 +297,24 @@ func validate(raw rawConfig, access func(string, uint32) error) (Config, error) 
 		MaximumFileViewBytes:            raw.MaximumFileViewBytes,
 		OperationLogRetention:           retention,
 		TrustedProxy:                    raw.TrustedProxy,
+		BehindAuthenticatingProxy:       raw.BehindAuthenticatingProxy,
 		GitExecutable:                   gitExecutable,
 		HomeDirectory:                   filepath.Clean(home),
 	}, nil
+}
+
+// IsLoopbackListener reports whether a host:port listener only accepts
+// connections from the local machine: a loopback IP literal (127.0.0.0/8 or
+// ::1) or the name "localhost". An empty host listens on every interface, and
+// any other name may resolve to a routable address, so neither counts.
+func IsLoopbackListener(listenAddress string) bool {
+	host, _, err := net.SplitHostPort(listenAddress)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

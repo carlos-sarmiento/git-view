@@ -17,6 +17,11 @@ maximum_diff_lines: 50000
 maximum_file_view_bytes: 2097152
 operation_log_retention: "720h"
 
+# Loopback only. To publish the container port, put an authenticating reverse
+# proxy in front of it, set listen_address to "0.0.0.0:8080" and set this to
+# true. GitViewer has no login of its own.
+behind_authenticating_proxy: false
+
 trusted_proxy:
   hosts:
     - "127.0.0.1:8080"
